@@ -1,5 +1,7 @@
 #include "settings.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #ifndef SETTINGS_HOST_TEST
@@ -20,8 +22,12 @@ struct Io {
   cJSON* out;        // non-null: serialise into this object
   const cJSON* in;   // non-null: read from this object
   void f(const char* k, float& v) {
-    if (out) cJSON_AddNumberToObject(out, k, v);
-    else if (const cJSON* n = cJSON_GetObjectItemCaseSensitive(in, k); cJSON_IsNumber(n)) v = static_cast<float>(n->valuedouble);
+    if (out) {
+      // float -> shortest decimal that reads back the same (0.6, not 0.600000023841858)
+      char buf[24];
+      std::snprintf(buf, sizeof(buf), "%.7g", static_cast<double>(v));
+      cJSON_AddNumberToObject(out, k, std::strtod(buf, nullptr));
+    } else if (const cJSON* n = cJSON_GetObjectItemCaseSensitive(in, k); cJSON_IsNumber(n)) v = static_cast<float>(n->valuedouble);
   }
   template <typename T>
   void i(const char* k, T& v) {

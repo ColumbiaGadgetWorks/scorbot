@@ -428,6 +428,57 @@ static void TestGripperParks() {
         r.robot.status().pos[kGripper] - tgt[kGripper]);
 }
 
+static void TestArmHoldsQuietly() {
+  std::puts("hold: arm joints don't chatter back and forth at rest");
+  Rig r;
+  r.run(0.05f);
+  r.robot.enable();
+  for (int j : {kBase, kElbow, kPitch}) {
+    float tgt[kJoints] = {};
+    bool use[kJoints] = {};
+    tgt[j] = r.robot.status().pos[j] + 10.f;
+    use[j] = true;
+    r.robot.moveTo(tgt, use, 1.f);
+    r.run(10.f, [&] { return r.idle(); });
+    r.run(0.3f);
+    int flips = 0;
+    float last[kMotors] = {};
+    for (int i = 0; i < 1000; ++i) {
+      r.run(0.001f);
+      for (int m = 0; m < kMotors; ++m) {
+        const float d = r.robot.status().duty[m];
+        if (d * last[m] < 0) ++flips;
+        if (d != 0) last[m] = d;
+      }
+    }
+    CHECK(flips <= 2, "joint %d: duty reversed %d times in 1 s at rest", j, flips);
+    CHECK(std::fabs(r.robot.status().pos[j] - tgt[j]) < 0.5f, "joint %d error %.2f", j, r.robot.status().pos[j] - tgt[j]);
+  }
+}
+
+static void TestZeroHereKeepsLimits() {
+  std::puts("set home here: soft limits stay on the same physical stops");
+  Rig r;
+  r.run(0.05f);
+  // pretend the elbow was calibrated: home switch at 120 deg, limits +-128.5
+  JointConfig& jc = r.cfg.joint[kElbow];
+  jc.home_pos = 120.f;
+  jc.soft_min = -128.5f;
+  jc.soft_max = 128.5f;
+  r.robot.setZeroHere(kElbow);  // reads 120 here
+  r.robot.enable();
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  use[kElbow] = true;
+  tgt[kElbow] = 60.f;
+  r.robot.moveTo(tgt, use, 1.f);
+  r.run(20.f, [&] { return r.idle(); });
+  r.run(0.3f);
+  r.robot.setZeroHere(kElbow);  // the user calls this spot 120 now: frame shifts +60
+  const float smax = jc.soft_max, smin = jc.soft_min;
+  CHECK(std::fabs(smax - 188.5f) < 0.5f && std::fabs(smin - (-68.5f)) < 0.5f, "limits %.1f .. %.1f", smin, smax);
+}
+
 int main() {
   TestEnableAndMove();
   TestHomeAll();
@@ -444,6 +495,8 @@ int main() {
   TestDifferentialWrist();
   TestWristSign();
   TestGripperParks();
+  TestArmHoldsQuietly();
+  TestZeroHereKeepsLimits();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -191,6 +191,8 @@ void Robot::control(float dt) {
       hal_.setMotor(m, 0);
       st_.duty[m] = 0;
       integ_[m] = 0;
+      ilim_[m] = 1.f;
+      settled_[m] = false;
     }
     return;
   }
@@ -240,33 +242,48 @@ void Robot::control(float dt) {
       continue;
     }
     float e = mtarget[m] - mpos_[m];
-    if (std::fabs(e) < mc.i_zone)
+    if (settled_[m]) {
+    } else if (std::fabs(e) < mc.i_zone)
       integ_[m] = Clamp(integ_[m] + e * dt, -0.5f / std::max(mc.ki, 1e-6f), 0.5f / std::max(mc.ki, 1e-6f));
     else
       integ_[m] = 0;
     float u = mc.kp * e + mc.ki * integ_[m] - mc.kd * mvel_[m];
     float cap = mc.max_duty;
     if (st_.mode == Mode::kCalibrating || st_.mode == Mode::kHoming) cap = std::min(cap, cfg_.calib_duty);
+    // Soft current limit: above 85% of the trip, fold the duty cap back so a
+    // fast move or hard acceleration rides the limit instead of tripping. A
+    // real jam still shows up as a following error or stall.
+    if (!std::isnan(st_.current[m]) && st_.current[m] > 0.85f * mc.trip_a)
+      ilim_[m] = std::max(0.25f, ilim_[m] - 4.f * dt);
+    else
+      ilim_[m] = std::min(1.f, ilim_[m] + 1.f * dt);
+    cap *= ilim_[m];
+    // Hold band. At rest the min_duty kick overshoots a tiny deadzone both ways
+    // and the motor buzzes back and forth across its target. Once an idle motor
+    // is inside its band, stop kicking: the gripper leadscrew can't be
+    // back-driven so it parks with the motor off; arm motors keep a gentle
+    // linear hold (P plus the frozen integral, no min_duty) for gravity. A real
+    // disturbance (3x the band) brings back the full loop.
+    bool idle = !free_travel && !traj_active_;
+    if (m == 3 || m == 4)
+      idle = idle && jvel_[kPitch] == 0 && jvel_[kRoll] == 0;
+    else
+      idle = idle && jvel_[m] == 0;
+    const float unit_band = m == kGripper ? 0.3f : 0.15f;  // mm / degrees
+    const float band = Clamp(unit_band * cfg_.joint[j].counts_per_unit, 4.f, 50.f);
+    if (!idle)
+      settled_[m] = false;
+    else
+      settled_[m] = std::fabs(e) < (settled_[m] ? 3.f * band : band);
     float out = 0;
-    // The gripper leadscrew can't be back-driven, so once it is parked near its
-    // target it needs no holding torque. Holding it in the PID instead makes the
-    // min_duty kick overshoot the tiny deadzone both ways and it buzzes. Park it
-    // inside a band (with hysteresis) and only drive again for a real error.
-    bool parked = false;
-    if (m == kGripper) {
-      const bool idle_grip = !free_travel && !traj_active_ && jvel_[kGripper] == 0;
-      const float band = Clamp(0.3f * cfg_.joint[kGripper].counts_per_unit, 4.f, 50.f);  // ~0.3 mm
-      if (!idle_grip)
-        grip_settled_ = false;
-      else if (grip_settled_ ? std::fabs(e) < 3.f * band : std::fabs(e) < band)
-        grip_settled_ = true;
-      else
-        grip_settled_ = false;
-      parked = grip_settled_;
-    }
-    if (parked) {
-      integ_[m] = 0;
-    } else if (std::fabs(e) > 2.f || std::fabs(u) > 0.05f) {  // small deadzone so it doesn't buzz at rest
+    if (settled_[m]) {
+      if (m == kGripper) {
+        integ_[m] = 0;
+      } else {
+        const float hold = mc.kp * e + mc.ki * integ_[m];  // integrator frozen inside the band
+        out = Clamp(hold, -cap, cap);
+      }
+    } else if (std::fabs(e) > 2.f || std::fabs(u) > 0.05f) {
       out = Sign(u) * std::min(cap, mc.min_duty + (1.f - mc.min_duty) * std::fabs(u));
     }
     st_.duty[m] = out;
@@ -711,7 +728,7 @@ void Robot::runJob(float dt) {
         } else {
           r.counts_per_unit = span / range;
           r.home_pos = jc.spec_min + (zero_[j] - r.min_counts) / r.counts_per_unit;
-          const float margin = j == kGripper ? 1.f : 3.f;
+          const float margin = j == kGripper ? 1.f : 1.5f;
           r.soft_min = jc.spec_min + margin;
           r.soft_max = jc.spec_max - margin;
           const float ratio = r.counts_per_unit / jc.counts_per_unit;
@@ -839,7 +856,7 @@ bool Robot::handFinish(int j) {
     cfg_.joint[j].has_switch = false;
   } else {
     r.counts_per_unit = span / (jc.spec_max - jc.spec_min);
-    const float margin = j == kGripper ? 1.f : 3.f;
+    const float margin = j == kGripper ? 1.f : 1.5f;
     r.soft_min = jc.spec_min + margin;
     r.soft_max = jc.spec_max - margin;
     if (sw) {
@@ -913,6 +930,15 @@ void Robot::invertJoint(int j) {
 
 void Robot::setZeroHere(int j) {
   if (j < 0 || j >= kJoints) return;
+  JointConfig& jc = cfg_.joint[j];
+  // The soft limits mark physical stops found by calibration. Re-zeroing moves
+  // the frame, so shift them with it or the range ends up lopsided (e.g. the
+  // elbow stopping well short of its stop on one side).
+  if (st_.homed[j] && !jc.continuous) {
+    const float shift = jc.home_pos - countsToUnit(j, jointCounts(j));
+    jc.soft_min += shift;
+    jc.soft_max += shift;
+  }
   zero_[j] = jointCounts(j);
   jtarget_[j] = zero_[j];
   st_.homed[j] = true;

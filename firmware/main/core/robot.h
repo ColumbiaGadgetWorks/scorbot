@@ -153,7 +153,8 @@ class Robot {
   uint32_t jog_deadline_[kJoints] = {};
   float fe_ms_[kMotors] = {};     // time spent over the following-error limit
   float stall_ms_[kJoints] = {};
-  bool grip_settled_ = false;     // gripper parked inside its hold band: motor off
+  bool settled_[kMotors] = {};    // idle motor inside its hold band (see control())
+  float ilim_[kMotors] = {1, 1, 1, 1, 1, 1};  // duty scale from the soft current limit
   bool open_loop_ = false;        // motor test drives duty directly
   float open_duty_[kMotors] = {};
 
