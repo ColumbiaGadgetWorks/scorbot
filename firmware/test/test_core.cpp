@@ -479,6 +479,39 @@ static void TestZeroHereKeepsLimits() {
   CHECK(std::fabs(smax - 188.5f) < 0.5f && std::fabs(smin - (-68.5f)) < 0.5f, "limits %.1f .. %.1f", smin, smax);
 }
 
+static void TestElbowFollowsShoulder() {
+  std::puts("calibrate: elbow limits follow the shoulder (belt-driven forearm)");
+  Rig r;
+  r.sim.elbow_couple = 1.f;
+  r.run(0.05f);
+  r.robot.enable();
+  for (int j : {kShoulder, kElbow}) {
+    CHECK(r.robot.calibrate(j), "%s", r.robot.lastError());
+    CHECK(r.run(300.f, [&] { return r.robot.status().mode != Mode::kCalibrating; }), "calibration timed out");
+    CHECK(r.robot.calibResult(j).result == Result::kPass, "joint %d: %s '%s' fault '%s'", j,
+          ResultName(r.robot.calibResult(j).result), r.robot.calibResult(j).note, r.robot.status().fault);
+    CHECK(r.robot.applyCalibration(j), "%s", r.robot.lastError());
+  }
+  CHECK(std::fabs(r.cfg.elbow_couple - 1.f) < 0.15f, "coupling %.2f ('%s')", r.cfg.elbow_couple,
+        r.robot.calibResult(kElbow).note);
+  // Tilt the shoulder 30 deg; the elbow now reaches 30 deg further one way.
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  use[kShoulder] = true;
+  tgt[kShoulder] = r.cfg.elbow_ref + 30.f;
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(20.f, [&] { return r.idle(); });
+  use[kShoulder] = false;
+  use[kElbow] = true;
+  tgt[kElbow] = 500.f;
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(30.f, [&] { return r.idle(); });
+  r.run(0.5f);
+  const float want = r.cfg.joint[kElbow].soft_max + 30.f * r.cfg.elbow_couple;
+  CHECK(r.robot.status().mode == Mode::kIdle, "mode %s fault '%s'", ModeName(r.robot.status().mode), r.robot.status().fault);
+  CHECK(std::fabs(r.robot.status().pos[kElbow] - want) < 2.f, "elbow at %.1f, want %.1f", r.robot.status().pos[kElbow], want);
+}
+
 int main() {
   TestEnableAndMove();
   TestHomeAll();
@@ -497,6 +530,7 @@ int main() {
   TestGripperParks();
   TestArmHoldsQuietly();
   TestZeroHereKeepsLimits();
+  TestElbowFollowsShoulder();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -94,6 +94,8 @@ void BindGlobals(Io io, RobotConfig& c) {
   io.i("roll_sign", c.roll_sign);
   if (c.pitch_sign != -1) c.pitch_sign = 1;
   if (c.roll_sign != -1) c.roll_sign = 1;
+  io.f("elbow_couple", c.elbow_couple);
+  io.f("elbow_ref", c.elbow_ref);
   io.f("calib_duty", c.calib_duty);
   io.f("test_duty", c.test_duty);
   io.i("test_ms", c.test_ms);

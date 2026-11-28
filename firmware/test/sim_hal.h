@@ -21,6 +21,7 @@ struct SimArm : Hal {
   float max_speed_cps = 6000.f;     // counts/s at full duty
   bool vm = true, fault = false, jammed[kMotors] = {};
   float start_deg[kJoints] = {20, 60, -40, 10, 0, 30};
+  float elbow_couple = 0;  // elbow stops move this many degrees per shoulder degree
 
   float mcount[kMotors] = {};  // motor shaft position in counts
   float duty[kMotors] = {};
@@ -61,7 +62,8 @@ struct SimArm : Hal {
     float jc[kJoints];
     ToJoints(mcount, jc);
     for (int j = 0; j < kJoints; ++j) {
-      jc[j] = std::max(stop_min[j] * true_cpu[j], std::min(stop_max[j] * true_cpu[j], jc[j]));
+      const float off = j == kElbow ? elbow_couple * jc[kShoulder] / true_cpu[kShoulder] : 0.f;
+      jc[j] = std::max((stop_min[j] + off) * true_cpu[j], std::min((stop_max[j] + off) * true_cpu[j], jc[j]));
     }
     ToMotors(jc, mcount);
     for (int m = 0; m < kMotors; ++m) {

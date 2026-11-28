@@ -82,6 +82,12 @@ struct RobotConfig {
   // without touching either motor's drive or encoder direction.
   int8_t pitch_sign = 1;
   int8_t roll_sign = 1;
+  // The belt drive keeps the forearm's angle referenced to the base, so the
+  // elbow's hard stops (forearm against upper arm) move with the shoulder.
+  // Elbow soft limits shift by elbow_couple x (shoulder - elbow_ref) degrees.
+  // Measured by elbow calibration; 0 = fixed limits.
+  float elbow_couple = 0.f;
+  float elbow_ref = 0.f;           // shoulder angle the elbow limits were measured at
   float calib_duty = 0.6f;          // duty cap while driving into hard stops
   float test_duty = 0.7f;           // duty for the open-loop motor test
   uint16_t test_ms = 300;           // pulse length per direction for the motor test

@@ -42,6 +42,10 @@ struct CalibResult {
   Result result = Result::kPending;
   int32_t min_counts = 0, max_counts = 0, home_counts = 0;  // joint counts
   float counts_per_unit = 0, home_pos = 0, soft_min = 0, soft_max = 0;
+  // elbow only: shoulder position (counts from its home edge) during the run,
+  // and how far the elbow stop moved per shoulder count
+  bool has_ref = false, has_couple = false;
+  float ref_rel = 0, couple_c = 0;
   char note[64] = "";
 };
 
@@ -118,6 +122,7 @@ class Robot {
     kHomeSeek, kHomePass, kHomeSettle, kHomeGripClose, kHomeGripOpen,
     // calibration
     kCalHome, kCalToMin, kCalToMax, kCalReturn,
+    kCalCoupleBack, kCalCoupleShoulder, kCalCoupleSeek, kCalCoupleOff, kCalCoupleUndo,
     // motor test
     kTestFwd, kTestPause, kTestRev, kTestDone,
   };
@@ -135,6 +140,8 @@ class Robot {
   float countsToUnit(int joint, float c) const;
   void holdHere();
   bool blocked(int joint, float dt);            // stall / hard-stop detector
+  bool slewTo(int joint, float goal, float speed, float dt);  // ramp a target; true once there
+  void softRange(int joint, float shoulder_u, float& lo, float& hi) const;  // units
   void setPhase(Phase p, const char* name);
 
   Hal& hal_;
@@ -166,6 +173,7 @@ class Robot {
   Phase phase_ = Phase::kNone;
   float phase_t_ = 0;
   int job_joint_ = -1;
+  float couple_stop_ = 0, couple_s0_ = 0, couple_ds_ = 0;  // elbow-vs-shoulder check
   int queue_[kJoints + 1] = {};
   int queue_len_ = 0, queue_pos_ = 0;
   bool job_is_calib_ = false;

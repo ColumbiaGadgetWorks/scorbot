@@ -217,7 +217,9 @@ void Robot::control(float dt) {
     }
     const JointConfig& jc = cfg_.joint[j];
     if (st_.homed[j] && !free_travel && !jc.continuous) {
-      float lo = unitToCounts(j, jc.soft_min), hi = unitToCounts(j, jc.soft_max);
+      float ulo, uhi;
+      softRange(j, countsToUnit(kShoulder, jtarget_[kShoulder]), ulo, uhi);
+      float lo = unitToCounts(j, ulo), hi = unitToCounts(j, uhi);
       if (lo > hi) std::swap(lo, hi);
       float clamped = Clamp(jtarget_[j], lo, hi);
       if (clamped != jtarget_[j]) {
@@ -303,6 +305,28 @@ void Robot::control(float dt) {
       fe_ms_[m] = 0;
     }
   }
+}
+
+void Robot::softRange(int j, float shoulder_u, float& lo, float& hi) const {
+  const JointConfig& jc = cfg_.joint[j];
+  lo = std::min(jc.soft_min, jc.soft_max);
+  hi = std::max(jc.soft_min, jc.soft_max);
+  if (j == kElbow && cfg_.elbow_couple != 0.f && st_.homed[kShoulder]) {
+    const float off = cfg_.elbow_couple * (shoulder_u - cfg_.elbow_ref);
+    lo += off;
+    hi += off;
+  }
+}
+
+bool Robot::slewTo(int k, float goal, float speed, float dt) {
+  const float d = goal - jtarget_[k];
+  if (std::fabs(d) <= speed * dt * 1.5f) {
+    jtarget_[k] = goal;
+    jvel_[k] = 0;
+    return true;
+  }
+  jvel_[k] = Sign(d) * speed;
+  return false;
 }
 
 // Joint is pushing but not moving: hard stop, jam or (homing) missing switch.
@@ -432,7 +456,11 @@ bool Robot::moveTo(const float* target, const bool* use, float speed) {
     if (!use[j]) continue;
     const JointConfig& jc = cfg_.joint[j];
     float u = target[j];
-    if (st_.homed[j] && !jc.continuous) u = Clamp(u, std::min(jc.soft_min, jc.soft_max), std::max(jc.soft_min, jc.soft_max));
+    if (st_.homed[j] && !jc.continuous) {
+      float lo, hi;  // shoulder comes first, so traj_to_ already holds where it ends up
+      softRange(j, countsToUnit(kShoulder, traj_to_[kShoulder]), lo, hi);
+      u = Clamp(u, lo, hi);
+    }
     traj_to_[j] = unitToCounts(j, u);
     float d = std::fabs(traj_to_[j] - traj_from_[j]) / jc.counts_per_unit;  // units
     float v = jc.vmax * speed, a = jc.amax * speed;
@@ -728,19 +756,86 @@ void Robot::runJob(float dt) {
         } else {
           r.counts_per_unit = span / range;
           r.home_pos = jc.spec_min + (zero_[j] - r.min_counts) / r.counts_per_unit;
-          const float margin = j == kGripper ? 1.f : 1.5f;
+          const float margin = j == kGripper ? 1.f : 3.f;
           r.soft_min = jc.spec_min + margin;
           r.soft_max = jc.spec_max - margin;
           const float ratio = r.counts_per_unit / jc.counts_per_unit;
           r.result = (ratio > 0.5f && ratio < 2.f) || !jc.cpu_calibrated ? Result::kPass : Result::kWarn;
           std::snprintf(r.note, sizeof(r.note), "%.1f counts/%s over %.0f %s", r.counts_per_unit,
                         j == kGripper ? "mm" : "deg", range, j == kGripper ? "mm" : "deg");
+          if (j == kElbow && st_.homed[kShoulder]) {
+            r.has_ref = true;
+            r.ref_rel = jtarget_[kShoulder] - zero_[kShoulder];
+          }
         }
         stall_ms_[j] = 0;
         holdHere();
-        setPhase(Phase::kCalReturn, "returning home");
+        if (j == kElbow && r.has_ref) {
+          couple_stop_ = jointCounts(j);
+          setPhase(Phase::kCalCoupleBack, "backing off");
+        } else {
+          setPhase(Phase::kCalReturn, "returning home");
+        }
       }
       break;
+    // Elbow only: tilt the shoulder 20 deg and find the max stop again, to see
+    // how far the stop moves with the shoulder (belt-driven forearm).
+    case Phase::kCalCoupleBack:
+      if (slewTo(j, couple_stop_ - 30.f * calib_[j].counts_per_unit, seek * 2.f, dt)) {
+        const JointConfig& sc = cfg_.joint[kShoulder];
+        couple_s0_ = jtarget_[kShoulder];
+        const float s0 = countsToUnit(kShoulder, couple_s0_);
+        couple_ds_ = (s0 + 21.f < std::max(sc.soft_min, sc.soft_max)) ? 20.f : -20.f;
+        setPhase(Phase::kCalCoupleShoulder, "tilting shoulder");
+      }
+      break;
+    case Phase::kCalCoupleShoulder: {
+      const JointConfig& sc = cfg_.joint[kShoulder];
+      const float sgoal = couple_s0_ + couple_ds_ * sc.counts_per_unit;
+      if (slewTo(kShoulder, sgoal, sc.home_speed * sc.counts_per_unit, dt) && std::fabs(sgoal - jointCounts(kShoulder)) < sc.counts_per_unit) {
+        stall_ms_[j] = 0;
+        setPhase(Phase::kCalCoupleSeek, "to max stop again");
+      } else if (phase_t_ > 15.f) {
+        setPhase(Phase::kCalCoupleUndo, "returning shoulder");  // couldn't get there: skip the check
+      }
+      break;
+    }
+    case Phase::kCalCoupleSeek:
+      if (phase_t_ < 0.3f) break;
+      jvel_[j] = seek;
+      if (blocked(j, dt)) {
+        CalibResult& r = calib_[j];
+        const float moved = jointCounts(j) - couple_stop_;  // elbow counts
+        const float ds = jointCounts(kShoulder) - couple_s0_;  // shoulder counts
+        if (std::fabs(ds) > 1.f) {
+          float k = moved / ds;
+          const float k_units = k * cfg_.joint[kShoulder].counts_per_unit / r.counts_per_unit;
+          if (std::fabs(k_units) < 0.2f) k = 0;  // stop doesn't really move
+          r.couple_c = Clamp(k, -2.f * r.counts_per_unit / cfg_.joint[kShoulder].counts_per_unit,
+                             2.f * r.counts_per_unit / cfg_.joint[kShoulder].counts_per_unit);
+          r.has_couple = true;
+          const size_t n = std::strlen(r.note);
+          std::snprintf(r.note + n, sizeof(r.note) - n, ", stop moves %.2fx shoulder", k_units);
+        }
+        stall_ms_[j] = 0;
+        holdHere();
+        couple_stop_ = jointCounts(j);
+        setPhase(Phase::kCalCoupleOff, "backing off");
+      }
+      break;
+    case Phase::kCalCoupleOff:
+      if (slewTo(j, couple_stop_ - 30.f * calib_[j].counts_per_unit, seek * 2.f, dt))
+        setPhase(Phase::kCalCoupleUndo, "returning shoulder");
+      break;
+    case Phase::kCalCoupleUndo: {
+      const JointConfig& sc = cfg_.joint[kShoulder];
+      jvel_[j] = 0;
+      if (slewTo(kShoulder, couple_s0_, sc.home_speed * sc.counts_per_unit, dt) && std::fabs(couple_s0_ - jointCounts(kShoulder)) < sc.counts_per_unit)
+        setPhase(Phase::kCalReturn, "returning home");
+      else if (phase_t_ > 15.f)
+        setPhase(Phase::kCalReturn, "returning home");
+      break;
+    }
     case Phase::kCalReturn: {
       const float goal = zero_[j];
       const float d = goal - jtarget_[j];
@@ -856,7 +951,7 @@ bool Robot::handFinish(int j) {
     cfg_.joint[j].has_switch = false;
   } else {
     r.counts_per_unit = span / (jc.spec_max - jc.spec_min);
-    const float margin = j == kGripper ? 1.f : 1.5f;
+    const float margin = j == kGripper ? 1.f : 3.f;
     r.soft_min = jc.spec_min + margin;
     r.soft_max = jc.spec_max - margin;
     if (sw) {
@@ -876,6 +971,7 @@ bool Robot::handFinish(int j) {
   else
     std::snprintf(r.note, sizeof(r.note), "%.1f counts/%s", r.counts_per_unit, unit);
   applyCalibration(j);
+  if (j == kElbow && st_.homed[kShoulder]) cfg_.elbow_ref = countsToUnit(kShoulder, jointCounts(kShoulder));
   zero_[j] = zero;
   st_.homed[j] = true;
   jtarget_[j] = jointCounts(j);
@@ -895,6 +991,11 @@ bool Robot::applyCalibration(int j) {
   jc.home_pos = r.home_pos;
   jc.soft_min = r.soft_min;
   jc.soft_max = r.soft_max;
+  if (j == kElbow && r.has_ref) {
+    const JointConfig& sc = cfg_.joint[kShoulder];
+    cfg_.elbow_ref = sc.home_pos + r.ref_rel / sc.counts_per_unit;
+    if (r.has_couple) cfg_.elbow_couple = r.couple_c * sc.counts_per_unit / jc.counts_per_unit;
+  }
   return true;
 }
 
@@ -921,6 +1022,7 @@ void Robot::invertJoint(int j) {
     st_.homed[j] = false;
     return;
   }
+  if (j == kShoulder || j == kElbow) cfg_.elbow_couple = 0;  // re-run elbow calibration
   cfg_.motor[j].enc_dir = -cfg_.motor[j].enc_dir;
   cfg_.motor[j].motor_dir = -cfg_.motor[j].motor_dir;
   // Same physical homing direction in the new joint sign.
@@ -938,6 +1040,7 @@ void Robot::setZeroHere(int j) {
     const float shift = jc.home_pos - countsToUnit(j, jointCounts(j));
     jc.soft_min += shift;
     jc.soft_max += shift;
+    if (j == kShoulder) cfg_.elbow_ref += shift;
   }
   zero_[j] = jointCounts(j);
   jtarget_[j] = zero_[j];
