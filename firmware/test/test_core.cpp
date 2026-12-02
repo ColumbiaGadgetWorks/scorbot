@@ -216,7 +216,7 @@ static void TestEStopAndFaults() {
   r.robot.moveTo(tgt, use, 1.f);
   r.run(5.f, [&] { return r.robot.status().mode == Mode::kFault; });
   CHECK(r.robot.status().mode == Mode::kFault, "jam should fault, mode %s", ModeName(r.robot.status().mode));
-  CHECK(std::strstr(r.robot.status().fault, "following") != nullptr, "fault '%s'", r.robot.status().fault);
+  CHECK(std::strstr(r.robot.status().fault, "motor 1 jammed") != nullptr, "fault '%s'", r.robot.status().fault);
 }
 
 static void TestFaultFiltering() {

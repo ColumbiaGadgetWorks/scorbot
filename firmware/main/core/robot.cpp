@@ -309,14 +309,40 @@ void Robot::control(float dt) {
       const float ratio = std::fabs(e) / std::max(limit, 1.f);
       worst = std::max(worst, ratio);
       const bool still = std::fabs(mvel_[m]) < 0.3f * cfg_.joint[j].counts_per_unit;  // < 0.3 deg/s
-      if ((ratio > 0.5f && still) || ratio > 3.f)
+      // Behind and not moving: use the current to tell what's wrong. Pushing
+      // hard against something draws current (jam); driving with no current and
+      // no counts means the encoder stopped (or the motor isn't connected). A
+      // heavy move that draws a lot of current but still moves is fine.
+      const bool stuck = ratio > 0.5f && still;
+      const bool have_i = !std::isnan(st_.current[m]);
+      const bool high_i = have_i && st_.current[m] > 0.5f * mc.trip_a;
+      const bool driven = std::fabs(out) > 0.4f;
+      const char* why = nullptr;
+      float after_ms = 0;
+      if (ratio > 3.f) {
+        why = "following error on motor %d (encoder or direction wrong?)";
+        after_ms = 200.f;
+      } else if (stuck && high_i) {
+        why = "motor %d jammed: not moving at high current";
+        after_ms = 1000.f;
+      } else if (stuck && have_i && driven) {
+        why = "motor %d not moving while driven, low current (encoder or wiring?)";
+        after_ms = 750.f;
+      } else if (stuck && !have_i) {
+        why = "following error on motor %d: not moving (jam or encoder?)";
+        after_ms = 750.f;
+      }
+      if (why) {
+        if (why != fe_why_[m]) fe_ms_[m] = 0;  // a different condition starts its own timer
+        fe_why_[m] = why;
         fe_ms_[m] += dt * 1000.f;
-      else
+      } else {
         fe_ms_[m] = 0;
-      if (fe_ms_[m] > (ratio > 3.f ? 200.f : 750.f)) {
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), ratio > 3.f ? "following error on motor %d (encoder or direction?)"
-                                                    : "following error on motor %d: not moving (jam or encoder?)", m + 1);
+        fe_why_[m] = nullptr;
+      }
+      if (why && fe_ms_[m] > after_ms) {
+        char buf[80];
+        std::snprintf(buf, sizeof(buf), why, m + 1);
         fault(buf);
         return;
       }

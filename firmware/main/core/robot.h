@@ -159,6 +159,7 @@ class Robot {
   float zero_[kJoints] = {};      // joint counts at home_pos
   uint32_t jog_deadline_[kJoints] = {};
   float fe_ms_[kMotors] = {};     // time spent over the following-error limit
+  const char* fe_why_[kMotors] = {};  // which stuck condition fe_ms_ is timing
   float stall_ms_[kJoints] = {};
   bool settled_[kMotors] = {};    // idle motor inside its hold band (see control())
   float ilim_[kMotors] = {1, 1, 1, 1, 1, 1};  // duty scale from the soft current limit
