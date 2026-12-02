@@ -67,6 +67,7 @@ struct Status {
   char fault[64] = "";
   // progress of the current long-running job
   int busy_joint = -1;
+  uint8_t limp = 0;  // bit j = joint j limp (motor off, moved by hand, target follows)
   char phase[32] = "";
 };
 
@@ -98,6 +99,11 @@ class Robot {
   bool handBegin(int joint);
   bool handMark(int joint, int end);  // end 0 or 1, either order
   bool handFinish(int joint);
+  // Teach mode: limp joints have their motor off and their target follows the
+  // encoder, so the arm can be posed by hand while the rest (the gripper)
+  // stays under control. Bit j = joint j; pitch and roll go together (one
+  // differential). Moving or jogging a joint stiffens it again where it is.
+  bool setLimp(uint8_t mask);
   void resetSwitchTest();
   void resetEncoderTest();
 
@@ -163,6 +169,8 @@ class Robot {
   float stall_ms_[kJoints] = {};
   bool settled_[kMotors] = {};    // idle motor inside its hold band (see control())
   float ilim_[kMotors] = {1, 1, 1, 1, 1, 1};  // duty scale from the soft current limit
+  uint8_t limp_ = 0;
+  float grasp_ms_ = 0;            // gripper stopped on an object
   float feed_ = 1.f;              // move/jog speed scale: slows while a motor lags
   bool open_loop_ = false;        // motor test drives duty directly
   float open_duty_[kMotors] = {};

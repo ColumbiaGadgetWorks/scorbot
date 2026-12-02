@@ -88,6 +88,8 @@ form.cfg{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
 form.cfg label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--ink2)}
 .scroll{overflow-x:auto}
 .cfgtable input{width:76px}
+tr.cur td{background:var(--okbg)}
+button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);padding:10px 16px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:20;max-width:90vw}
 #toast.on{opacity:.95}
 .progress{height:4px;background:var(--line);border-radius:2px;overflow:hidden;margin-top:8px}
@@ -110,6 +112,7 @@ form.cfg label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:v
 <div class="banner" id="demoBar">Demo mode: no controller found, so this page is driving a simulated arm. Open it from the controller's IP to drive the real one.</div>
 <nav id="tabs">
   <button data-tab="control" class="on">Control</button>
+  <button data-tab="train">Training</button>
   <button data-tab="test">Test</button>
   <button data-tab="calib">Calibrate</button>
   <button data-tab="settings">Settings</button>
@@ -137,6 +140,36 @@ form.cfg label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:v
         <button id="gripCloseBtn">Close gripper</button>
       </div>
       <p class="muted" style="font-size:12px">Hold a jog button to move; release to stop. Type a value and press Enter to move there.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ======================= TRAINING ======================= -->
+<section class="tab" id="tab-train">
+  <div class="cards">
+    <div class="card">
+      <h3>1. Pose the arm by hand</h3>
+      <p class="hint">Make joints limp (motor off, the controller follows them), move the arm by hand, then record the pose. The gripper stays powered. <b>Hold the arm before freeing the shoulder or elbow: it can drop.</b> Moving or jogging a joint makes it stiff again where it is.</p>
+      <div class="row" id="limpBtns"></div>
+      <div class="kv" id="teachPos" style="margin:10px 0"></div>
+      <div class="row"><button id="tgOpen">Open gripper</button><button id="tgClose">Close gripper</button><input type="number" id="tgMm" step="1" placeholder="mm" style="width:70px"><button id="tgGo">Go</button></div>
+      <div class="row" style="margin-top:10px"><input id="ptName" placeholder="Position name, e.g. above block 1" style="flex:1;min-width:140px"><button id="ptRec" class="primary">Record position</button></div>
+      <p class="hint" id="teachWarn" style="margin-top:8px"></p>
+    </div>
+    <div class="card">
+      <h3>2. Positions</h3>
+      <p class="hint">Saved on the controller. Go moves the arm there (Control tab speed). Update replaces it with the current pose. + adds a move to the program.</p>
+      <div class="scroll"><table id="ptTable"></table></div>
+    </div>
+    <div class="card" style="grid-column:1/-1">
+      <h3>3. Program</h3>
+      <p class="hint">Steps run in order. For stacking, record a pose above each spot and one at it: move above, move down, close (the gripper stops on the block and holds it), move up, and so on.</p>
+      <div class="row"><select id="prgSel"></select><button class="small" id="prgNew">New</button><button class="small" id="prgRen">Rename</button><button class="small" id="prgDel">Delete</button></div>
+      <div class="scroll" style="margin:8px 0"><table id="stepTable"></table></div>
+      <div class="row"><span class="muted">Add:</span><button class="small" id="addMove">Move to position</button><button class="small" id="addOpen">Open gripper</button><button class="small" id="addClose">Close gripper</button><button class="small" id="addWait">Wait</button></div>
+      <div class="row" style="margin-top:12px"><button id="prgRun" class="primary">Run</button><button id="prgStop">Stop</button>
+        <label class="row muted">Repeat <input type="number" id="prgRep" value="1" min="0" style="width:60px"> times (0 = until stopped)</label><span class="muted" id="prgInfo"></span></div>
+      <p class="hint" style="margin-top:8px">The program runs from this page: keep it open while it runs. STOP (or Esc) stops it.</p>
     </div>
   </div>
 </section>
@@ -298,7 +331,7 @@ function decodeLive(buf){
   if ((u8[0] | u8[1]<<8) !== LIVE.magic || u8[2] !== LIVE.version) return null;  // stale page after a firmware change: reload
   const f = u8[4], vm = new Float32Array(buf, 12, 1)[0];
   return Object.assign({
-    t:"state", mode:MODES[u8[3]]||"?", enabled:!!(f&1), vm_ok:!!(f&2), drv_fault:!!(f&4),
+    t:"state", mode:MODES[u8[3]]||"?", enabled:!!(f&1), vm_ok:!!(f&2), drv_fault:!!(f&4), limp:(f>>3)&31,
     busy:new Int8Array(buf, 5, 1)[0], homed:bits(u8[6],6), calibrated:bits(u8[7],6),
     sw:bits(u8[8],5), sw_on:bits(u8[9],5), sw_off:bits(u8[10],5),
     vm:Number.isNaN(vm)?null:vm,
@@ -554,7 +587,7 @@ function render(){
   const eb=$("#enableBtn"); eb.textContent = S.enabled?"Disable":"Enable"; eb.className = S.enabled?"":"primary";
   const fb=$("#faultBar"); const faulted = m==="fault"||m==="estop";
   fb.classList.toggle("on", faulted); $("#faultText").textContent = (m==="estop"?"E-STOP: ":"FAULT: ")+(S.fault||"");
-  renderJoints(); renderTest(); renderCalib(); viewer.draw();
+  renderJoints(); renderTest(); renderCalib(); renderTeach(); viewer.draw();
 }
 
 // ---------------------------------------------------------------------------
@@ -830,9 +863,9 @@ function buildSettings(){
   const g=$("#globCfg"); // filled in renderConfig
   $("#cfgSave").onclick = async ()=>{ const r=await Conn.rest("/api/config", CFG); if(r && r.joints){ CFG=r; renderConfig(); toast("Settings saved"); } else toast("⚠ save failed"); };
   $("#cfgReload").onclick = loadConfig;
-  $("#cfgExport").onclick = ()=>{ const a=el("a",{href:URL.createObjectURL(new Blob([JSON.stringify(Object.assign({},CFG,{model:GEO}),null,2)],{type:"application/json"})),download:"scorbot-config.json"}); a.click(); };
+  $("#cfgExport").onclick = ()=>{ const a=el("a",{href:URL.createObjectURL(new Blob([JSON.stringify(Object.assign({},CFG,{model:GEO,teach:TEACH}),null,2)],{type:"application/json"})),download:"scorbot-config.json"}); a.click(); };
   $("#cfgImportBtn").onclick = ()=>$("#cfgImport").click();
-  $("#cfgImport").onchange = async e=>{ const f=e.target.files[0]; if(!f) return; try{ const j=JSON.parse(await f.text()); if(j.model){ GEO=Object.assign({},GEO_DEFAULT,j.model); saveGeo(); buildGeoForm(); viewer.draw(); delete j.model; } const r=await Conn.rest("/api/config", j); if(r.joints){ CFG=r; renderConfig(); toast("Restored"); } }catch(err){ toast("⚠ not a valid backup"); } };
+  $("#cfgImport").onchange = async e=>{ const f=e.target.files[0]; if(!f) return; try{ const j=JSON.parse(await f.text()); if(j.model){ GEO=Object.assign({},GEO_DEFAULT,j.model); saveGeo(); buildGeoForm(); viewer.draw(); delete j.model; } if(j.teach){ TEACH=fixTeach(j.teach); saveTeach(true); renderTeachLists(); delete j.teach; } const r=await Conn.rest("/api/config", j); if(r.joints){ CFG=r; renderConfig(); toast("Restored"); } }catch(err){ toast("⚠ not a valid backup"); } };
   $("#cfgDefaults").onclick = ()=>{ if(confirm("Reset all calibration and tuning to factory defaults?")) cmd({cmd:"defaults"},"Defaults restored").then(loadConfig); };
   // ---- firmware update ----
   const showOta = (s)=>{
@@ -875,6 +908,7 @@ function buildSettings(){
 async function loadConfig(){
   try{
     const c = await Conn.rest("/api/config"); if(c && c.joints){ CFG=c; renderConfig(); }
+    loadTeach();
     const w = await Conn.rest("/api/wifi"); if(w){ const f=$("#wifiForm"); f.ssid.value=w.ssid||""; f.hostname.value=w.hostname||""; }
   }catch(e){ /* offline */ }
 }
@@ -1050,7 +1084,7 @@ class MockRobot {
       case "stop": this.jobs=[]; this.phase=""; this.busy=-1; this.vel.fill(0); this.plan=null; this.tgt=this.pos.slice(); if(this.enabled) this.mode="idle"; return ok;
       case "reset": this.mode="disabled"; this.fault=""; return ok;
       case "jog": { const e=needEnabled(); if(e) return e; const j=m.joint; this.vel[j]=m.speed*this.cfg.joints[j].vmax; this.jogUntil[j]=this.t+0.6; if(m.speed) this.mode="jog"; return ok; }
-      case "move": { const e=needEnabled(); if(e) return e; const spd=Math.max(0.05,Math.min(1,m.speed||0.5)); const to=this.tgt.slice(); let T=0.05;
+      case "move": { const e=needEnabled(); if(e) return e; this.limp=0; const spd=Math.max(0.05,Math.min(1,m.speed||0.5)); const to=this.tgt.slice(); let T=0.05;
         m.pos.forEach((v,j)=>{ if(v!==null&&v!==undefined){ const jc=this.cfg.joints[j]; to[j]=(jc.continuous||!this.homed[j])?v:Math.max(jc.soft_min,Math.min(jc.soft_max,v));
           const d=Math.abs(to[j]-this.tgt[j]); T=Math.max(T, d/((1-ACCEL_FRAC)*jc.vmax*spd), Math.sqrt(d/((1-ACCEL_FRAC)*ACCEL_FRAC*jc.amax*spd))); }});
         this.vel.fill(0); this.plan={from:this.tgt.slice(),to,T,t:0}; this.mode="moving"; return {ok:true,target:to.map(v=>+v.toFixed(2)),T:+T.toFixed(3)}; }
@@ -1063,6 +1097,7 @@ class MockRobot {
       case "flip_motor": this.cfg.motors[m.motor].motor_dir*=-1; return ok;
       case "invert_joint": if(m.joint===3||m.joint===4){ const k=m.joint===3?"pitch_sign":"roll_sign"; this.cfg[k]*=-1; } else this.cfg.motors[m.joint].enc_dir*=-1; this.homed[m.joint]=false; return ok;
       case "zero_here": this.homed[m.joint]=true; return ok;
+      case "limp": { const e=needEnabled(); if(e) return e; let k=m.mask&31; if(k&24) k|=24; this.limp=k; return ok; }
       case "set_cpu": this.cfg.joints[m.joint].counts_per_unit=m.value; this.cfg.joints[m.joint].cpu_calibrated=true; return ok;
       case "hand_begin": if(this.enabled && m.joint!==5) return no("disable the motors first"); this.hand={j:m.joint,has:[false,false]}; this.cal[m.joint]={r:"pending",note:""}; return ok;
       case "hand_mark": { const h=this.hand; if(!h||h.j!==m.joint) return no("start hand calibration of that joint first"); const jc=this.cfg.joints[h.j];
@@ -1083,6 +1118,7 @@ class MockRobot {
   }
   rest(path, body){
     if(path==="/api/config"){ if(body) Object.assign(this.cfg, JSON.parse(JSON.stringify(body))); return Promise.resolve(JSON.parse(JSON.stringify(this.cfg))); }
+    if(path==="/api/teach"){ if(body) this.teach=JSON.parse(JSON.stringify(body)); return Promise.resolve(body?{ok:true}:JSON.parse(JSON.stringify(this.teach||{points:[],programs:[]}))); }
     if(path==="/api/wifi") return Promise.resolve(body?{ok:true,note:"demo"}:{ssid:"",hostname:"scorbot"});
     if(path.startsWith("/api/ota")) return Promise.resolve({version:"demo",driver:"DRV8874 (CGW carrier)",slot:"ota_0",ota_layout:true,busy:false,progress:-1,state:"idle",latest:"",message:"demo mode"});
     return Promise.resolve({ok:true});
@@ -1117,7 +1153,8 @@ class MockRobot {
   }
   state(){
     const c=this.counts(); if(!this.emin){ this.emin=c.slice(); this.emax=c.slice(); } for(let i=0;i<6;i++){ this.emin[i]=Math.min(this.emin[i],c[i]); this.emax[i]=Math.max(this.emax[i],c[i]); }
-    return {t:"state",mode:this.mode,enabled:this.enabled,fault:this.fault,phase:this.phase,busy:this.busy,vm_ok:true,vm:12.1,drv_fault:false,
+    if(!this.enabled) this.limp=0;
+    return {t:"state",mode:this.mode,enabled:this.enabled,limp:this.limp||0,fault:this.fault,phase:this.phase,busy:this.busy,vm_ok:true,vm:12.1,drv_fault:false,
       pos:this.pos.map(v=>+v.toFixed(2)),tgt:this.tgt.map(v=>+v.toFixed(2)),homed:this.homed.slice(),counts:c,duty:this.duty.slice(),cur:this.duty.map(d=>+(Math.abs(d)*0.6).toFixed(3)),
       sw:[0,1,2,3,4].map(i=>this.sw(i)),sw_on:this.swOn.slice(),sw_off:this.swOff.slice(),emin:this.emin.slice(),emax:this.emax.slice(),calibrated:this.cfg.joints.map(j=>j.cpu_calibrated),
       mtest:this.mtest.map(t=>Object.assign({},t)),cal:this.cal.map(x=>Object.assign({r:"pending",min:0,max:0,cpu:null,home:null,smin:null,smax:null,note:""},x)),
@@ -1129,6 +1166,175 @@ class MockRobot {
     if(k!==key || now-last>=(s.mode==="test"?200:500)){ key=k; last=now; cb(s); } }, 50); }
 }
 
+
+// ---------------------------------------------------------------------------
+// Training: pose by hand, record positions, run programs (from this page)
+// ---------------------------------------------------------------------------
+let TEACH = {points:[], programs:[]}, PI = 0;
+const RUN = {on:false, stop:false, step:-1, loop:0};
+const LIMP_GROUPS = [["Base",1],["Shoulder",2],["Elbow",4],["Wrist",24],["Whole arm",31]];
+function fixTeach(t){
+  t = (t && typeof t==="object") ? t : {};
+  t.points = Array.isArray(t.points) ? t.points.filter(p=>p && Array.isArray(p.pos)) : [];
+  t.programs = Array.isArray(t.programs) ? t.programs.filter(p=>p && Array.isArray(p.steps)) : [];
+  if (!t.programs.length) t.programs.push({name:"Program 1", steps:[]});
+  return t;
+}
+function curPrg(){ PI = Math.max(0, Math.min(PI, TEACH.programs.length-1)); return TEACH.programs[PI]; }
+function pointById(id){ return TEACH.points.find(p=>p.id===id); }
+async function loadTeach(){
+  try { const t = await Conn.rest("/api/teach"); if (t && !t.error) { TEACH = fixTeach(t); renderTeachLists(); } } catch(e) {}
+}
+let teachTimer = 0;
+function saveTeach(now){
+  clearTimeout(teachTimer);
+  const go = async ()=>{
+    const body = JSON.stringify(TEACH);
+    if (body.length > 8000) { toast("⚠ Too much to store on the controller: delete some positions or steps"); return; }
+    try { const r = await Conn.rest("/api/teach", TEACH); if (!r || !r.ok) toast("⚠ Couldn't save positions: "+((r&&r.error)||"no reply")); }
+    catch(e) { toast("⚠ Couldn't save positions (offline?)"); }
+  };
+  if (now) go(); else teachTimer = setTimeout(go, 400);
+}
+async function freshPos(){
+  if (!demo) { try { const st = await Conn.rest("/api/state"); if (st && st.pos) return st.pos.slice(); } catch(e) {} }
+  return Array.from(S.pos);
+}
+async function ensureEnabled(){ if (S && S.enabled) return true; const r = await cmd({cmd:"enable"}); return r.ok; }
+async function setLimp(mask){ if (!await ensureEnabled()) return; cmd({cmd:"limp", mask}); }
+function posText(p){ return p.map((v,j)=>"BSEPRG"[j]+" "+(+v).toFixed(j===5?0:1)).join("  "); }
+function gripTo(mm){ ensureEnabled().then(ok=>{ if(ok) moveJoint(5, mm); }); }
+
+function buildTeach(){
+  const lb = $("#limpBtns");
+  LIMP_GROUPS.forEach(([name, bits])=>lb.append(el("button",{class:"small", "data-bits":bits, onclick:()=>{
+    const cur = (S && S.limp) || 0; setLimp((cur & bits) === bits ? cur & ~bits : cur | bits); }}, name+" limp")));
+  lb.append(el("button",{class:"small", onclick:()=>setLimp(0)}, "Stiffen all"));
+  $("#tgOpen").onclick = ()=>gripTo((CFG&&CFG.gripper_open_mm)||40);
+  $("#tgClose").onclick = ()=>gripTo(0);
+  $("#tgGo").onclick = ()=>{ const v=parseFloat($("#tgMm").value); if(Number.isFinite(v)) gripTo(v); };
+  $("#ptRec").onclick = async ()=>{
+    if (!S) return;
+    const pos = (await freshPos()).map(v=>Math.round(v*100)/100);
+    const name = $("#ptName").value.trim() || "P"+(TEACH.points.length+1);
+    TEACH.points.push({id: Date.now().toString(36)+Math.random().toString(36).slice(2,6), name, pos});
+    $("#ptName").value = ""; saveTeach(); renderTeachLists(); toast("Recorded "+name);
+  };
+  $("#prgSel").onchange = e=>{ PI = +e.target.value; try{ localStorage.setItem("scorbot.prg", PI); }catch(_){} renderTeachLists(); };
+  $("#prgNew").onclick = ()=>{ const n = prompt("Program name", "Program "+(TEACH.programs.length+1)); if(!n) return; TEACH.programs.push({name:n, steps:[]}); PI = TEACH.programs.length-1; saveTeach(); renderTeachLists(); };
+  $("#prgRen").onclick = ()=>{ const p=curPrg(); const n = prompt("Program name", p.name); if(!n) return; p.name=n; saveTeach(); renderTeachLists(); };
+  $("#prgDel").onclick = ()=>{ const p=curPrg(); if(!confirm(`Delete "${p.name}"?`)) return; TEACH.programs.splice(PI,1); fixTeach(TEACH); PI=0; saveTeach(); renderTeachLists(); };
+  const add = st=>{ if(RUN.on) return; curPrg().steps.push(st); saveTeach(); renderTeachLists(); };
+  $("#addMove").onclick = ()=>{ const p = TEACH.points[TEACH.points.length-1]; if(!p) return toast("Record a position first"); add({t:"move", id:p.id, speed:50}); };
+  $("#addOpen").onclick = ()=>add({t:"grip", mm:(CFG&&CFG.gripper_open_mm)||40});
+  $("#addClose").onclick = ()=>add({t:"grip", mm:0});
+  $("#addWait").onclick = ()=>add({t:"wait", s:1});
+  $("#prgRun").onclick = runProgram;
+  $("#prgStop").onclick = ()=>{ RUN.stop = true; if (RUN.on) cmd({cmd:"stop"}); };
+  try { PI = parseInt(localStorage.getItem("scorbot.prg")||"0") || 0; } catch(e) {}
+  TEACH = fixTeach(TEACH); renderTeachLists();
+}
+
+function moveBtns(list, i, after){
+  const mv = d=>()=>{ if(RUN.on) return; const k=i+d; if(k<0||k>=list.length) return; [list[i],list[k]]=[list[k],list[i]]; saveTeach(); renderTeachLists(); };
+  return [el("button",{class:"small",title:"up",onclick:mv(-1)},"↑"), el("button",{class:"small",title:"down",onclick:mv(1)},"↓"),
+          el("button",{class:"small",title:"delete",onclick:()=>{ if(RUN.on) return; list.splice(i,1); after&&after(); saveTeach(); renderTeachLists(); }},"✕")];
+}
+function renderTeachLists(){
+  if (!$("#ptTable")) return;
+  const pt = $("#ptTable"); pt.replaceChildren();
+  if (!TEACH.points.length) pt.append(el("tr",{}, el("td",{class:"muted"},"No positions yet: pose the arm and press Record position.")));
+  TEACH.points.forEach((p,i)=>{
+    const name = el("input",{value:p.name, style:"width:130px"}); name.onchange = ()=>{ p.name = name.value.trim()||p.name; saveTeach(); renderTeachLists(); };
+    pt.append(el("tr",{}, el("td",{},name, el("div",{class:"muted", style:"font-size:11px;margin-top:2px"}, posText(p.pos))),
+      el("td",{style:"white-space:nowrap"},
+        el("button",{class:"small",onclick:async()=>{ if(!await ensureEnabled()) return; cmd({cmd:"move", pos:p.pos.slice(0,5).concat([null]), speed:speedFrac()}); }},"Go"),
+        el("button",{class:"small",onclick:async()=>{ if(!confirm(`Replace "${p.name}" with the current pose?`)) return; p.pos=(await freshPos()).map(v=>Math.round(v*100)/100); saveTeach(); renderTeachLists(); toast("Updated "+p.name); }},"Update"),
+        el("button",{class:"small",title:"add a move to this position to the program",onclick:()=>{ if(RUN.on) return; curPrg().steps.push({t:"move",id:p.id,speed:50}); saveTeach(); renderTeachLists(); }},"+"),
+        ...moveBtns(TEACH.points, i, ()=>{ if(TEACH.programs.some(g=>g.steps.some(st=>st.id===p.id))) toast("Steps that used it now need a new position"); }))));
+  });
+  const sel = $("#prgSel"); sel.replaceChildren(...TEACH.programs.map((g,i)=>{ const o=el("option",{value:i},g.name); if(i===PI) o.selected=true; return o; }));
+  const prg = curPrg(), tb = $("#stepTable"); tb.replaceChildren();
+  if (!prg.steps.length) tb.append(el("tr",{}, el("td",{class:"muted"},"No steps yet: use Add below, or + next to a position.")));
+  prg.steps.forEach((st,i)=>{
+    let what;
+    if (st.t==="move") {
+      const ps = el("select",{}, ...TEACH.points.map(p=>{ const o=el("option",{value:p.id},p.name); if(p.id===st.id) o.selected=true; return o; }));
+      if (!pointById(st.id)) ps.prepend(Object.assign(el("option",{value:""},"(deleted position)"),{selected:true}));
+      ps.onchange = ()=>{ st.id = ps.value; saveTeach(); };
+      const sp = el("input",{type:"number",min:"5",max:"100",step:"5",value:st.speed||50,style:"width:60px"}); sp.onchange=()=>{ st.speed=Math.max(5,Math.min(100,parseFloat(sp.value)||50)); saveTeach(); };
+      what = el("span",{class:"row"},"Move to",ps,"at",sp,"%");
+    } else if (st.t==="grip") {
+      const mm = el("input",{type:"number",step:"1",value:st.mm,style:"width:60px"}); mm.onchange=()=>{ st.mm=parseFloat(mm.value)||0; saveTeach(); };
+      what = el("span",{class:"row"}, st.mm<=0?"Close gripper":"Gripper to", mm, "mm", st.mm<=0?el("span",{class:"muted"},"(stops on the object)"):"");
+    } else {
+      const sec = el("input",{type:"number",step:"0.1",min:"0",value:st.s,style:"width:60px"}); sec.onchange=()=>{ st.s=Math.max(0,parseFloat(sec.value)||0); saveTeach(); };
+      what = el("span",{class:"row"},"Wait",sec,"s");
+    }
+    tb.append(el("tr",{"data-i":i}, el("td",{class:"num muted"},String(i+1)), el("td",{},what), el("td",{style:"white-space:nowrap"},...moveBtns(prg.steps,i))));
+  });
+  renderTeach();
+}
+function renderTeach(){
+  if (!S || !$("#tab-train").classList.contains("on")) return;
+  const limp = S.limp||0;
+  document.querySelectorAll("#limpBtns button[data-bits]").forEach(b=>{ const bits=+b.dataset.bits; b.classList.toggle("on", (limp&bits)===bits); });
+  const kv = $("#teachPos"), txt = Array.from(S.pos).map((v,j)=>fmt(v,1)+JU[j]+((limp>>j)&1?"  (limp)":"")).join("|");
+  if (kv.dataset.t !== txt) { kv.dataset.t = txt; kv.replaceChildren(...txt.split("|").flatMap((t,j)=>[el("span",{},JN[j]), el("span",{},t)])); }
+  const unhomed = JN.slice(0,5).filter((n,j)=>!S.homed[j]);
+  $("#teachWarn").textContent = unhomed.length ? "Not homed: "+unhomed.join(", ")+". Home first, or positions won't match after a restart." : "";
+  document.querySelectorAll("#stepTable tr[data-i]").forEach(tr=>tr.classList.toggle("cur", RUN.on && +tr.dataset.i===RUN.step));
+  $("#prgRun").disabled = RUN.on;
+  $("#prgInfo").textContent = RUN.on ? `running step ${RUN.step+1}`+(RUN.loop?` · pass ${RUN.loop+1}`:"") : "";
+}
+
+const sleep = ms=>new Promise(r=>setTimeout(r,ms));
+function checkRun(){
+  if (RUN.stop) throw new Error("stopped");
+  if (!S || !S.enabled || S.mode==="fault" || S.mode==="estop") throw new Error((S&&S.fault)||"motors are off");
+}
+// Waits for the move the controller just accepted: at least its planned time,
+// then until it reports idle (a lagging motor can make it run longer).
+async function waitMove(r, joints){
+  const T = (r && r.T) || 1, t0 = performance.now();
+  while (performance.now()-t0 < T*1000) { checkRun(); await sleep(50); }
+  while (true) { checkRun(); if (S.mode==="idle") break; if (performance.now()-t0 > (T*4+15)*1000) throw new Error("move did not finish"); await sleep(50); }
+  if (r && Array.isArray(r.target) && joints) {  // let the arm settle on the pose (up to 1.5 s)
+    const t1 = performance.now();
+    while (performance.now()-t1 < 1500 && !joints.every(j=>Math.abs(S.pos[j]-r.target[j]) < 1)) { checkRun(); await sleep(50); }
+  }
+}
+async function runStep(st){
+  if (st.t==="move") {
+    const p = pointById(st.id); if (!p) throw new Error("step "+(RUN.step+1)+" uses a deleted position");
+    const r = await Conn.send({cmd:"move", pos:p.pos.slice(0,5).concat([null]), speed:Math.max(5,Math.min(100,st.speed||50))/100});
+    if (!r.ok) throw new Error(r.error||"move refused");
+    await waitMove(r, [0,1,2,3]);
+  } else if (st.t==="grip") {
+    const r = await Conn.send({cmd:"move", pos:[null,null,null,null,null,st.mm], speed:1});
+    if (!r.ok) throw new Error(r.error||"gripper move refused");
+    await waitMove(r, null);
+  } else {
+    const t0 = performance.now(); while (performance.now()-t0 < (st.s||0)*1000) { checkRun(); await sleep(50); }
+  }
+}
+async function runProgram(){
+  if (RUN.on) return;
+  const prg = curPrg();
+  if (!prg.steps.length) return toast("The program has no steps");
+  if (!await ensureEnabled()) return;
+  if (S.limp) await cmd({cmd:"limp", mask:0});
+  let rep = parseInt($("#prgRep").value); if (!(rep >= 0)) rep = 1;
+  Object.assign(RUN, {on:true, stop:false, step:0, loop:0}); renderTeach();
+  try {
+    for (let n=0; rep===0 || n<rep; n++) {
+      for (let i=0; i<prg.steps.length; i++) { RUN.step=i; RUN.loop=n; renderTeach(); await runStep(prg.steps[i]); }
+    }
+    toast("Program finished");
+  } catch(e) { toast(e.message==="stopped" ? "Program stopped" : "⚠ Program stopped: "+e.message); }
+  Object.assign(RUN, {on:false, step:-1}); renderTeach();
+}
+
 // ---------------------------------------------------------------------------
 // wiring
 // ---------------------------------------------------------------------------
@@ -1137,10 +1343,11 @@ document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>{
   document.querySelectorAll("section.tab").forEach(s=>s.classList.toggle("on",s.id==="tab-"+b.dataset.tab));
   try{ localStorage.setItem("scorbot.tab", b.dataset.tab); }catch(e){}
   if(b.dataset.tab==="control") viewer.resize();
+  if(b.dataset.tab==="train") renderTeach();
 });
 $("#enableBtn").onclick = ()=>cmd({cmd: S&&S.enabled?"disable":"enable"});
-$("#stopBtn").onclick = ()=>cmd({cmd:"stop"},"Stopped");
-document.addEventListener("keydown",e=>{ if(e.key==="Escape") cmd({cmd:"stop"},"Stopped"); });
+$("#stopBtn").onclick = ()=>{ RUN.stop=true; cmd({cmd:"stop"},"Stopped"); };
+document.addEventListener("keydown",e=>{ if(e.key==="Escape"){ RUN.stop=true; cmd({cmd:"stop"},"Stopped"); } });
 $("#homeAllBtn").onclick = ()=>runJob("home",-1);
 $("#goZeroBtn").onclick = ()=>cmd({cmd:"move",pos:[0,0,0,0,null,null],speed:speedFrac()});
 $("#gripOpenBtn").onclick = ()=>moveJoint(5, (CFG&&CFG.gripper_open_mm)||40);
@@ -1175,7 +1382,7 @@ function setupLogs(){
     $("#logMsg").textContent = "Saved "+a.download;
   };
 }
-buildJoints(); buildTest(); buildCalib(); buildSettings(); setupLogs(); viewer.init();
+buildJoints(); buildTeach(); buildTest(); buildCalib(); buildSettings(); setupLogs(); viewer.init();
 try{ const t=localStorage.getItem("scorbot.tab"); if(t){ const b=document.querySelector(`#tabs [data-tab="${t}"]`); if(b) b.click(); } }catch(e){}
 Conn.start();
 </script>

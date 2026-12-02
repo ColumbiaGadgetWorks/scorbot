@@ -87,6 +87,7 @@ cJSON* State(const Robot& robot, const RobotConfig& cfg, const HwInfo& hw) {
   cJSON_AddBoolToObject(o, "vm_ok", s.vm_ok);
   cJSON_AddItemToObject(o, "vm", Num(R(s.vm, 2)));
   cJSON_AddBoolToObject(o, "drv_fault", s.driver_fault);
+  cJSON_AddNumberToObject(o, "limp", s.limp);
 
   cJSON_AddItemToObject(o, "pos", Arr(s.pos, kJoints, [](float v) { return Num(R(v, 2)); }));
   cJSON_AddItemToObject(o, "tgt", Arr(s.target, kJoints, [](float v) { return Num(R(v, 2)); }));
@@ -130,7 +131,8 @@ void FillLive(const Robot& robot, const RobotConfig& cfg, const HwInfo& hw, wire
   w.magic = wire::kMagic;
   w.version = wire::kVersion;
   w.mode = static_cast<uint8_t>(s.mode);
-  w.flags = (s.enabled ? 1 : 0) | (s.vm_ok ? 2 : 0) | (s.driver_fault ? 4 : 0);
+  // bits 3..7: joints 0..4 limp (teach mode)
+  w.flags = static_cast<uint8_t>((s.enabled ? 1 : 0) | (s.vm_ok ? 2 : 0) | (s.driver_fault ? 4 : 0) | ((s.limp & 0x1F) << 3));
   w.busy = static_cast<int8_t>(s.busy_joint);
   for (int j = 0; j < kJoints; ++j) {
     w.homed |= s.homed[j] << j;
@@ -175,6 +177,8 @@ void Command(Robot& robot, RobotConfig& cfg, const cJSON* msg, cJSON* reply, boo
     robot.stop();
   } else if (!std::strcmp(cmd, "reset")) {
     ok = robot.resetFault();
+  } else if (!std::strcmp(cmd, "limp")) {
+    ok = robot.setLimp(static_cast<uint8_t>(IntField(msg, "mask", 0)));
   } else if (!std::strcmp(cmd, "jog")) {
     ok = robot.jog(joint, static_cast<float>(NumField(msg, "speed", 0)));
   } else if (!std::strcmp(cmd, "move")) {

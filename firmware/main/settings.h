@@ -21,6 +21,9 @@ bool SaveNet(const NetSettings& net);
 cJSON* RobotToJson(const scorbot::RobotConfig& cfg);
 // Applies only the fields present in `j`, so the UI can send partial updates.
 void RobotFromJson(const cJSON* j, scorbot::RobotConfig& cfg);
+// Taught positions and programs (opaque JSON from the web UI), max 8 KB.
+std::string LoadTeach();
+bool SaveTeach(const std::string& json);
 cJSON* NetToJson(const NetSettings& net, bool include_secrets);
 void NetFromJson(const cJSON* j, NetSettings& net);
 }  // namespace settings

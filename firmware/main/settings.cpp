@@ -241,6 +241,29 @@ void Load(RobotConfig& cfg, NetSettings& net) {
 
 bool SaveRobot(const RobotConfig& cfg) { return SaveJson("robot", RobotToJson(cfg)); }
 bool SaveNet(const NetSettings& net) { return SaveJson("net", NetToJson(net, true)); }
+
+// A blob, not a string: NVS strings stop at 4000 bytes.
+std::string LoadTeach() {
+  nvs_handle_t h;
+  if (nvs_open("scorbot", NVS_READONLY, &h) != ESP_OK) return "";
+  size_t len = 0;
+  std::string out;
+  if (nvs_get_blob(h, "teach", nullptr, &len) == ESP_OK && len > 0) {
+    out.resize(len);
+    if (nvs_get_blob(h, "teach", out.data(), &len) != ESP_OK) out.clear();
+  }
+  nvs_close(h);
+  return out;
+}
+
+bool SaveTeach(const std::string& json) {
+  nvs_handle_t h;
+  if (nvs_open("scorbot", NVS_READWRITE, &h) != ESP_OK) return false;
+  bool ok = nvs_set_blob(h, "teach", json.data(), json.size()) == ESP_OK && nvs_commit(h) == ESP_OK;
+  nvs_close(h);
+  if (!ok) ESP_LOGE(TAG, "saving teach data failed");
+  return ok;
+}
 #endif
 
 }  // namespace settings

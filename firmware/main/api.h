@@ -31,7 +31,7 @@ struct Live {
   uint16_t magic;       // kMagic
   uint8_t version;      // kVersion
   uint8_t mode;         // scorbot::Mode
-  uint8_t flags;        // bit 0 enabled, bit 1 vm_ok, bit 2 driver fault
+  uint8_t flags;        // bit 0 enabled, bit 1 vm_ok, bit 2 driver fault, bits 3-7 joints 0-4 limp
   int8_t busy;          // joint/motor of the running job, -1 = none
   uint8_t homed;        // bit j = joint j homed
   uint8_t calibrated;   // bit j = joint j counts/unit measured

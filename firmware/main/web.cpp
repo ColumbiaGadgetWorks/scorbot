@@ -167,6 +167,27 @@ esp_err_t PostConfig(httpd_req_t* req) {
   return GetConfig(req);
 }
 
+esp_err_t GetTeach(httpd_req_t* req) {
+  std::string s = settings::LoadTeach();
+  if (s.empty()) s = "{\"points\":[],\"programs\":[]}";
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, s.data(), s.size());
+}
+
+esp_err_t PostTeach(httpd_req_t* req) {
+  if (!Authorized(req)) return SendError(req, "401 Unauthorized", "bad or missing X-API-Key");
+  JsonPtr msg(ReadBody(req), cJSON_Delete);
+  if (!msg || !cJSON_IsObject(msg.get())) return SendError(req, "400 Bad Request", "body must be a JSON object under 8 KB");
+  char* s = cJSON_PrintUnformatted(msg.get());
+  const bool ok = s && settings::SaveTeach(s);
+  cJSON_free(s);
+  cJSON* r = cJSON_CreateObject();
+  cJSON_AddBoolToObject(r, "ok", ok);
+  if (!ok) cJSON_AddStringToObject(r, "error", "could not save (controller storage full?)");
+  return SendJson(req, r);
+}
+
 esp_err_t GetWifi(httpd_req_t* req) { return SendJson(req, settings::NetToJson(*g_app->net, false)); }
 
 void RebootSoon(void*) {
@@ -450,7 +471,7 @@ namespace web {
 void Start(App* app) {
   g_app = app;
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.max_uri_handlers = 16;
+  cfg.max_uri_handlers = 20;
   cfg.lru_purge_enable = true;
   cfg.stack_size = 8192;
   cfg.core_id = 0;
@@ -468,6 +489,8 @@ void Start(App* app) {
   Add("/api/cmd", HTTP_POST, PostCmd);
   Add("/api/config", HTTP_GET, GetConfig);
   Add("/api/config", HTTP_POST, PostConfig);
+  Add("/api/teach", HTTP_GET, GetTeach);
+  Add("/api/teach", HTTP_POST, PostTeach);
   Add("/api/wifi", HTTP_GET, GetWifi);
   Add("/api/wifi", HTTP_POST, PostWifi);
   Add("/api/reboot", HTTP_POST, PostReboot);

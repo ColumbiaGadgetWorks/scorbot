@@ -529,6 +529,59 @@ static void TestSlowMotorSlowsMove() {
   CHECK(std::fabs(r.robot.status().pos[kBase] - tgt[kBase]) < 0.5f, "base at %.1f, want %.1f", r.robot.status().pos[kBase], tgt[kBase]);
 }
 
+static void TestLimpTeach() {
+  std::puts("teach: limp joints follow the hand, the gripper still works, moving stiffens");
+  Rig r;
+  r.run(0.05f);
+  r.robot.enable();
+  r.run(0.2f);
+  CHECK(r.robot.setLimp(1 << kElbow), "%s", r.robot.lastError());
+  const float before = r.robot.status().pos[kElbow];
+  for (int i = 0; i < 100; ++i) {  // push the elbow 10 deg by hand
+    r.sim.mcount[kElbow] += 0.1f * r.sim.true_cpu[kElbow];
+    r.run(0.01f);
+  }
+  r.run(0.2f);
+  CHECK(r.robot.status().duty[kElbow] == 0, "limp elbow driven %.2f", r.robot.status().duty[kElbow]);
+  const float moved = r.robot.status().pos[kElbow] - before;
+  CHECK(moved > 5.f, "elbow reading moved %.1f", moved);
+  // the gripper still moves, the elbow stays limp
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  use[kGripper] = true;
+  tgt[kGripper] = r.robot.status().pos[kGripper] + 5.f;
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(10.f, [&] { return r.idle(); });
+  CHECK(r.robot.status().limp == (1 << kElbow), "limp mask %d", r.robot.status().limp);
+  // moving the elbow stiffens it and holds the hand-set pose as the start
+  use[kGripper] = false;
+  use[kElbow] = true;
+  const float here = r.robot.status().pos[kElbow];
+  tgt[kElbow] = here;
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(2.f);
+  CHECK(r.robot.status().limp == 0, "limp mask %d", r.robot.status().limp);
+  CHECK(std::fabs(r.robot.status().pos[kElbow] - here) < 0.5f, "elbow drifted to %.1f from %.1f", r.robot.status().pos[kElbow], here);
+  CHECK(r.robot.status().mode == Mode::kIdle, "mode %s fault '%s'", ModeName(r.robot.status().mode), r.robot.status().fault);
+}
+
+static void TestGripperGrasps() {
+  std::puts("gripper: closing on an object grips it, no fault");
+  Rig r;
+  r.sim.stop_min[kGripper] = 20.f;  // a 20 mm block between the fingers (open at 30)
+  r.run(0.05f);
+  r.robot.enable();
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  use[kGripper] = true;
+  tgt[kGripper] = r.robot.status().pos[kGripper] - 25.f;  // past the block
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(15.f, [&] { return r.idle() || r.robot.status().mode == Mode::kFault; });
+  r.run(1.f);
+  CHECK(r.robot.status().mode == Mode::kIdle, "mode %s fault '%s'", ModeName(r.robot.status().mode), r.robot.status().fault);
+  CHECK(std::fabs(r.sim.jointDeg(kGripper) - 20.f) < 0.5f, "gripper at %.1f mm", r.sim.jointDeg(kGripper));
+}
+
 int main() {
   TestEnableAndMove();
   TestHomeAll();
@@ -549,6 +602,8 @@ int main() {
   TestZeroHereKeepsLimits();
   TestElbowFollowsShoulder();
   TestSlowMotorSlowsMove();
+  TestLimpTeach();
+  TestGripperGrasps();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

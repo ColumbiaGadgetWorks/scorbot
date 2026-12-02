@@ -204,7 +204,11 @@ void Robot::control(float dt) {
     return;
   }
   const bool free_travel = st_.mode == Mode::kCalibrating || st_.mode == Mode::kHoming || st_.mode == Mode::kTest;
-  if (free_travel) feed_ = 1.f;
+  if (free_travel) {
+    feed_ = 1.f;
+    limp_ = 0;
+  }
+  st_.limp = limp_;
   // Trajectory or velocity targets in joint counts.
   if (traj_active_) {
     traj_t_ += dt * feed_;
@@ -219,6 +223,11 @@ void Robot::control(float dt) {
   bool any_jog = false;
   for (int j = 0; j < kJoints; ++j) {
     if (st_.mode == Mode::kJog && jvel_[j] != 0 && now > jog_deadline_[j]) jvel_[j] = 0;
+    if (limp_ >> j & 1) {  // posed by hand: the target follows the arm
+      jtarget_[j] = jointCounts(j);
+      jvel_[j] = 0;
+      continue;
+    }
     if (jvel_[j] != 0) {
       jtarget_[j] += jvel_[j] * dt * (free_travel ? 1.f : feed_);
       any_jog = true;
@@ -250,6 +259,14 @@ void Robot::control(float dt) {
       hal_.setMotor(m, open_duty_[m] * mc.motor_dir);
       integ_[m] = 0;
       fe_ms_[m] = 0;
+      continue;
+    }
+    if ((m < 3 && (limp_ >> m & 1)) || ((m == 3 || m == 4) && (limp_ & 0x18))) {
+      st_.duty[m] = 0;
+      hal_.setMotor(m, 0);
+      integ_[m] = 0;
+      fe_ms_[m] = 0;
+      settled_[m] = false;
       continue;
     }
     float e = mtarget[m] - mpos_[m];
@@ -314,6 +331,19 @@ void Robot::control(float dt) {
       // no counts means the encoder stopped (or the motor isn't connected). A
       // heavy move that draws a lot of current but still moves is fine.
       const bool stuck = ratio > 0.5f && still;
+      // The gripper closing on an object stops against it: that's a grasp, not
+      // a jam. Hold it where it stopped (the leadscrew keeps the grip).
+      if (m == kGripper && ratio <= 3.f) {
+        grasp_ms_ = stuck ? grasp_ms_ + dt * 1000.f : 0.f;
+        if (grasp_ms_ > 300.f) {
+          const float c = jointCounts(kGripper);
+          jtarget_[kGripper] = traj_from_[kGripper] = traj_to_[kGripper] = c;
+          jvel_[kGripper] = 0;
+          grasp_ms_ = 0;
+        }
+        fe_ms_[m] = 0;
+        continue;
+      }
       const bool have_i = !std::isnan(st_.current[m]);
       const bool high_i = have_i && st_.current[m] > 0.5f * mc.trip_a;
       const bool driven = std::fabs(out) > 0.4f;
@@ -399,7 +429,23 @@ void Robot::holdHere() {
     jvel_[j] = 0;
   }
   traj_active_ = false;
+  limp_ = 0;
   for (int m = 0; m < kMotors; ++m) integ_[m] = 0;
+}
+
+bool Robot::setLimp(uint8_t mask) {
+  if (!canMove()) return false;
+  mask &= 0x1F;  // not the gripper: its leadscrew can't be moved by hand
+  if (mask & 0x18) mask |= 0x18;
+  if (traj_active_ || st_.mode == Mode::kJog) {  // a move or jog in progress stops where it is
+    holdHere();
+    st_.mode = Mode::kIdle;
+  }
+  limp_ = mask;
+  for (int j = 0; j < kJoints; ++j)
+    if (limp_ >> j & 1) jvel_[j] = 0;
+  st_.limp = limp_;
+  return true;
 }
 
 void Robot::fault(const char* why) {
@@ -445,6 +491,8 @@ void Robot::disable() {
   st_.busy_joint = -1;
   st_.phase[0] = 0;
   for (int j = 0; j < kJoints; ++j) jvel_[j] = 0;
+  limp_ = 0;
+  st_.limp = 0;
   if (st_.mode != Mode::kFault && st_.mode != Mode::kEStop) st_.mode = Mode::kDisabled;
 }
 
@@ -487,6 +535,7 @@ bool Robot::jog(int j, float speed) {
     holdHere();
   }
   speed = Clamp(speed, -1.f, 1.f);
+  limp_ &= static_cast<uint8_t>(~((j == kPitch || j == kRoll) ? 0x18 : (1 << j)));
   jvel_[j] = speed * cfg_.joint[j].vmax * cfg_.joint[j].counts_per_unit;
   jog_deadline_[j] = hal_.millis() + cfg_.jog_timeout_ms;
   if (speed != 0) st_.mode = Mode::kJog;
@@ -502,6 +551,7 @@ bool Robot::moveTo(const float* target, const bool* use, float speed) {
     jvel_[j] = 0;
     traj_to_[j] = jtarget_[j];
     if (!use[j]) continue;
+    limp_ &= static_cast<uint8_t>(~((j == kPitch || j == kRoll) ? 0x18 : (1 << j)));
     const JointConfig& jc = cfg_.joint[j];
     float u = target[j];
     if (st_.homed[j] && !jc.continuous) {
