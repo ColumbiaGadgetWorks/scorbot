@@ -168,7 +168,12 @@ void Robot::readInputs(float dt) {
       return;
     }
     for (int m = 0; m < kMotors; ++m) {
-      if (!std::isnan(st_.current[m]) && st_.current[m] > cfg_.motor[m].trip_a)
+      // The control loop holds the current under the trip, so a move just slows
+      // down. Only a motor that sits at the limit without moving (jam, stall
+      // against something) faults.
+      const int jm = (m == 3 || m == 4) ? kPitch : m;
+      const bool still = std::fabs(mvel_[m]) < 0.5f * cfg_.joint[jm].counts_per_unit;  // < 0.5 deg/s
+      if (!std::isnan(st_.current[m]) && st_.current[m] > cfg_.motor[m].trip_a && still)
         oc_ms_[m] += dt * 1000.f;
       else
         oc_ms_[m] = 0;
@@ -191,14 +196,18 @@ void Robot::control(float dt) {
       hal_.setMotor(m, 0);
       st_.duty[m] = 0;
       integ_[m] = 0;
+      feed_ = 1.f;
       ilim_[m] = 1.f;
       settled_[m] = false;
+      fe_ms_[m] = 0;
     }
     return;
   }
+  const bool free_travel = st_.mode == Mode::kCalibrating || st_.mode == Mode::kHoming || st_.mode == Mode::kTest;
+  if (free_travel) feed_ = 1.f;
   // Trajectory or velocity targets in joint counts.
   if (traj_active_) {
-    traj_t_ += dt;
+    traj_t_ += dt * feed_;
     float s = Profile(traj_t_ / traj_T_);
     for (int j = 0; j < kJoints; ++j) jtarget_[j] = traj_from_[j] + (traj_to_[j] - traj_from_[j]) * s;
     if (traj_t_ >= traj_T_) {
@@ -207,12 +216,11 @@ void Robot::control(float dt) {
     }
   }
   const uint32_t now = hal_.millis();
-  const bool free_travel = st_.mode == Mode::kCalibrating || st_.mode == Mode::kHoming || st_.mode == Mode::kTest;
   bool any_jog = false;
   for (int j = 0; j < kJoints; ++j) {
     if (st_.mode == Mode::kJog && jvel_[j] != 0 && now > jog_deadline_[j]) jvel_[j] = 0;
     if (jvel_[j] != 0) {
-      jtarget_[j] += jvel_[j] * dt;
+      jtarget_[j] += jvel_[j] * dt * (free_travel ? 1.f : feed_);
       any_jog = true;
     }
     const JointConfig& jc = cfg_.joint[j];
@@ -233,6 +241,7 @@ void Robot::control(float dt) {
   // Per-motor PID on motor counts.
   float mtarget[kMotors];
   jointsToMotors(jtarget_, mtarget);
+  float worst = 0;  // largest following error, as a fraction of its limit
   for (int m = 0; m < kMotors; ++m) {
     const MotorConfig& mc = cfg_.motor[m];
     const int j = (m == 3 || m == 4) ? kPitch : m;
@@ -252,12 +261,11 @@ void Robot::control(float dt) {
     float u = mc.kp * e + mc.ki * integ_[m] - mc.kd * mvel_[m];
     float cap = mc.max_duty;
     if (st_.mode == Mode::kCalibrating || st_.mode == Mode::kHoming) cap = std::min(cap, cfg_.calib_duty);
-    // Soft current limit: above 85% of the trip, fold the duty cap back so a
-    // fast move or hard acceleration rides the limit instead of tripping. A
-    // real jam still shows up as a following error or stall.
-    if (!std::isnan(st_.current[m]) && st_.current[m] > 0.85f * mc.trip_a)
-      ilim_[m] = std::max(0.25f, ilim_[m] - 4.f * dt);
-    else
+    // Current limit: hold the current a little under the trip by lowering the
+    // duty cap; the feed rate below then slows the move to what the motor can do.
+    if (!std::isnan(st_.current[m]) && st_.current[m] > 0.9f * mc.trip_a)
+      ilim_[m] = std::max(0.1f, ilim_[m] - 5.f * dt);
+    else if (std::isnan(st_.current[m]) || st_.current[m] < 0.75f * mc.trip_a)
       ilim_[m] = std::min(1.f, ilim_[m] + 1.f * dt);
     cap *= ilim_[m];
     // Hold band. At rest the min_duty kick overshoots a tiny deadzone both ways
@@ -291,13 +299,24 @@ void Robot::control(float dt) {
     st_.duty[m] = out;
     hal_.setMotor(m, out * mc.motor_dir);
 
-    // Following-error fault (homing/calibration use the stall detector instead).
+    // Following error (homing/calibration use the stall detector instead). A
+    // lagging motor slows the whole move down (feed_), so being behind is not a
+    // fault by itself. Fault only when the motor is behind and not moving at all
+    // (jam, or the encoder stopped counting), or far behind (runaway: encoder or
+    // direction wrong).
     const float limit = cfg_.joint[j].follow_err * cfg_.joint[j].counts_per_unit;
-    if (!free_travel && std::fabs(e) > limit) {
-      fe_ms_[m] += dt * 1000.f;
-      if (fe_ms_[m] > 100.f) {
+    if (!free_travel) {
+      const float ratio = std::fabs(e) / std::max(limit, 1.f);
+      worst = std::max(worst, ratio);
+      const bool still = std::fabs(mvel_[m]) < 0.3f * cfg_.joint[j].counts_per_unit;  // < 0.3 deg/s
+      if ((ratio > 0.5f && still) || ratio > 3.f)
+        fe_ms_[m] += dt * 1000.f;
+      else
+        fe_ms_[m] = 0;
+      if (fe_ms_[m] > (ratio > 3.f ? 200.f : 750.f)) {
         char buf[64];
-        std::snprintf(buf, sizeof(buf), "following error on motor %d (jam or encoder?)", m + 1);
+        std::snprintf(buf, sizeof(buf), ratio > 3.f ? "following error on motor %d (encoder or direction?)"
+                                                    : "following error on motor %d: not moving (jam or encoder?)", m + 1);
         fault(buf);
         return;
       }
@@ -305,6 +324,9 @@ void Robot::control(float dt) {
       fe_ms_[m] = 0;
     }
   }
+  // Full speed while every motor is within 30% of its following limit, easing
+  // to a stop at 80%; the lagging motor catches up and the move carries on.
+  feed_ = free_travel ? 1.f : Clamp((0.8f - worst) / 0.5f, 0.f, 1.f);
 }
 
 void Robot::softRange(int j, float shoulder_u, float& lo, float& hi) const {

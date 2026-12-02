@@ -512,6 +512,23 @@ static void TestElbowFollowsShoulder() {
   CHECK(std::fabs(r.robot.status().pos[kElbow] - want) < 2.f, "elbow at %.1f, want %.1f", r.robot.status().pos[kElbow], want);
 }
 
+static void TestSlowMotorSlowsMove() {
+  std::puts("move: a motor too slow for the planned speed slows the move, no fault");
+  Rig r;
+  r.sim.max_speed_cps = 1500.f;  // ~12 deg/s on the base, planned 40 deg/s
+  r.run(0.05f);
+  r.robot.enable();
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  tgt[kBase] = r.robot.status().pos[kBase] + 90.f;
+  use[kBase] = true;
+  CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+  r.run(30.f, [&] { return r.idle() || r.robot.status().mode == Mode::kFault; });
+  r.run(0.5f);
+  CHECK(r.robot.status().mode == Mode::kIdle, "mode %s fault '%s'", ModeName(r.robot.status().mode), r.robot.status().fault);
+  CHECK(std::fabs(r.robot.status().pos[kBase] - tgt[kBase]) < 0.5f, "base at %.1f, want %.1f", r.robot.status().pos[kBase], tgt[kBase]);
+}
+
 int main() {
   TestEnableAndMove();
   TestHomeAll();
@@ -531,6 +548,7 @@ int main() {
   TestArmHoldsQuietly();
   TestZeroHereKeepsLimits();
   TestElbowFollowsShoulder();
+  TestSlowMotorSlowsMove();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -162,6 +162,7 @@ class Robot {
   float stall_ms_[kJoints] = {};
   bool settled_[kMotors] = {};    // idle motor inside its hold band (see control())
   float ilim_[kMotors] = {1, 1, 1, 1, 1, 1};  // duty scale from the soft current limit
+  float feed_ = 1.f;              // move/jog speed scale: slows while a motor lags
   bool open_loop_ = false;        // motor test drives duty directly
   float open_duty_[kMotors] = {};
 
