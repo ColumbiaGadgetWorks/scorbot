@@ -317,14 +317,21 @@ void Robot::control(float dt) {
     hal_.setMotor(m, out * mc.motor_dir);
 
     // Following error (homing/calibration use the stall detector instead). A
-    // lagging motor slows the whole move down (feed_), so being behind is not a
-    // fault by itself. Fault only when the motor is behind and not moving at all
+    // motor lagging at full drive slows the whole move down (feed_), so being
+    // behind is not a fault by itself. Fault only when the motor is behind and not moving at all
     // (jam, or the encoder stopped counting), or far behind (runaway: encoder or
     // direction wrong).
     const float limit = cfg_.joint[j].follow_err * cfg_.joint[j].counts_per_unit;
     if (!free_travel) {
       const float ratio = std::fabs(e) / std::max(limit, 1.f);
-      worst = std::max(worst, ratio);
+      // Only a motor already at full drive (its duty cap, which includes the
+      // current limit) slows the move: it can't go any faster. Below the cap
+      // the error is what makes the drive (P loop), so a motor that is behind
+      // just needs more of it; capping the error there capped the drive too,
+      // and a motor with static friction or coarse counts/degree crawled or
+      // never broke away at all.
+      const bool full = std::fabs(out) >= 0.95f * cap;
+      if (full) worst = std::max(worst, ratio);
       const bool still = std::fabs(mvel_[m]) < 0.3f * cfg_.joint[j].counts_per_unit;  // < 0.3 deg/s
       // Behind and not moving: use the current to tell what's wrong. Pushing
       // hard against something draws current (jam); driving with no current and
@@ -332,9 +339,11 @@ void Robot::control(float dt) {
       // heavy move that draws a lot of current but still moves is fine.
       const bool stuck = ratio > 0.5f && still;
       // The gripper closing on an object stops against it: that's a grasp, not
-      // a jam. Hold it where it stopped (the leadscrew keeps the grip).
+      // a jam. Hold it where it stopped (the leadscrew keeps the grip). Only at
+      // full drive: at the start of a move the leadscrew sits still while the
+      // drive builds up to break its static friction, and that's not a grasp.
       if (m == kGripper && ratio <= 3.f) {
-        grasp_ms_ = stuck ? grasp_ms_ + dt * 1000.f : 0.f;
+        grasp_ms_ = (stuck && full) ? grasp_ms_ + dt * 1000.f : 0.f;
         if (grasp_ms_ > 300.f) {
           const float c = jointCounts(kGripper);
           jtarget_[kGripper] = traj_from_[kGripper] = traj_to_[kGripper] = c;
@@ -380,8 +389,9 @@ void Robot::control(float dt) {
       fe_ms_[m] = 0;
     }
   }
-  // Full speed while every motor is within 30% of its following limit, easing
-  // to a stop at 80%; the lagging motor catches up and the move carries on.
+  // Full speed while every motor at full drive is within 30% of its following
+  // limit, easing to a stop at 80%; the lagging motor catches up and the move
+  // carries on.
   feed_ = free_travel ? 1.f : Clamp((0.8f - worst) / 0.5f, 0.f, 1.f);
 }
 

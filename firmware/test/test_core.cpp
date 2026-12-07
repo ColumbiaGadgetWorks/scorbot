@@ -529,6 +529,47 @@ static void TestSlowMotorSlowsMove() {
   CHECK(std::fabs(r.robot.status().pos[kBase] - tgt[kBase]) < 0.5f, "base at %.1f, want %.1f", r.robot.status().pos[kBase], tgt[kBase]);
 }
 
+static void TestStictionStillMoves() {
+  std::puts("move: a motor held by static friction (coarse encoder) still breaks away and arrives");
+  Rig r;
+  r.sim.friction = 0.6f;  // more than min_duty: the drive must build with the error
+  for (int j = 0; j < kJoints; ++j) r.sim.true_cpu[j] = r.cfg.joint[j].counts_per_unit = 20.f;
+  r.sim.max_speed_cps = 1000.f;
+  {
+    float jc[kJoints];
+    for (int j = 0; j < kJoints; ++j) jc[j] = r.sim.start_deg[j] * r.sim.true_cpu[j];
+    SimArm::ToMotors(jc, r.sim.mcount);
+  }
+  r.run(0.05f);
+  r.robot.enable();
+  r.run(0.3f);
+  const float b0 = r.robot.status().pos[kBase];
+  for (int k = 0; k < 15; ++k) {  // jog at half speed (20 deg/s) for 1.5 s
+    r.robot.jog(kBase, 0.5f);
+    r.run(0.1f);
+  }
+  const float jogged = r.robot.status().pos[kBase] - b0;
+  CHECK(jogged > 20.f, "base jogged only %.1f deg", jogged);
+  r.robot.jog(kBase, 0);
+  r.run(0.5f);
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  tgt[kBase] = r.robot.status().pos[kBase] + 25.f;
+  use[kBase] = true;
+  // the gripper too: its leadscrew sits still while the drive builds, which
+  // must not count as closing on an object
+  const float g0 = r.robot.status().pos[kGripper];
+  tgt[kGripper] = g0 + 15.f;
+  use[kGripper] = true;
+  CHECK(r.robot.moveTo(tgt, use, 0.5f), "%s", r.robot.lastError());
+  r.run(10.f, [&] { return r.idle() || r.robot.status().mode == Mode::kFault; });
+  r.run(1.f);
+  CHECK(r.robot.status().mode == Mode::kIdle, "mode %s fault '%s'", ModeName(r.robot.status().mode), r.robot.status().fault);
+  // static friction above min_duty leaves a little standstill error; the bug left the joints where they were
+  CHECK(std::fabs(r.robot.status().pos[kBase] - tgt[kBase]) < 2.5f, "base at %.1f, want %.1f", r.robot.status().pos[kBase], tgt[kBase]);
+  CHECK(r.robot.status().pos[kGripper] - g0 > 9.f, "gripper moved %.1f mm of 15", r.robot.status().pos[kGripper] - g0);
+}
+
 static void TestLimpTeach() {
   std::puts("teach: limp joints follow the hand, the gripper still works, moving stiffens");
   Rig r;
@@ -602,6 +643,7 @@ int main() {
   TestZeroHereKeepsLimits();
   TestElbowFollowsShoulder();
   TestSlowMotorSlowsMove();
+  TestStictionStillMoves();
   TestLimpTeach();
   TestGripperGrasps();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
