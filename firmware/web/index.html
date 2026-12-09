@@ -303,7 +303,7 @@ const JU = ["°","°","°","°","°"," mm"];
 const MN = ["M1 base","M2 shoulder","M3 elbow","M4 wrist A","M5 wrist B","M6 gripper"];
 const $ = (s, el=document) => el.querySelector(s);
 const el = (tag, attrs={}, ...kids) => { const e=document.createElement(tag); for(const [k,v] of Object.entries(attrs)){ if(k==="class") e.className=v; else if(k.startsWith("on")) e.addEventListener(k.slice(2),v); else e.setAttribute(k,v);} for(const k of kids) e.append(k); return e; };
-const fmt = (v,d=1) => (v===null||v===undefined||Number.isNaN(v)) ? "—" : Number(v).toFixed(d);
+const fmt = (v,d=1) => (v===null||v===undefined||Number.isNaN(v)) ? "-" : Number(v).toFixed(d);
 let S = null;          // latest state
 let CFG = null;        // robot config
 let demo = null;       // MockRobot when no controller is reachable
@@ -597,7 +597,7 @@ const jointRows=[];
 function buildJoints(){
   const box=$("#joints");
   for(let j=0;j<6;j++){
-    const val = el("div",{class:"jval"},"—");
+    const val = el("div",{class:"jval"},"-");
     const bar = el("div",{class:"jbar"}, el("b"), el("i"));
     const inp = el("input",{type:"number",step:"1",style:"width:72px",title:"target; Enter to move"});
     inp.addEventListener("keydown", e=>{ if(e.key==="Enter"){ const v=parseFloat(inp.value); if(!Number.isNaN(v)) moveJoint(j,v); }});
@@ -650,16 +650,16 @@ function buildTest(){
   for(let i=0;i<5;i++){ const l=el("div",{class:"lamp"}, el("div",{class:"bulb"}), el("div",{class:"lbl"},JN[i]), el("div",{class:"chk"},"")); sw.append(l); lamps.push(l); }
   const tb=$("#motorTable tbody");
   for(let m=0;m<6;m++){
-    const r={res:el("span",{class:"badge"},"—"), f:el("td",{class:"num"}), b:el("td",{class:"num"}), i:el("td",{class:"num"}),
+    const r={res:el("span",{class:"badge"},"-"), f:el("td",{class:"num"}), b:el("td",{class:"num"}), i:el("td",{class:"num"}),
       duty:el("div",{class:"meter duty center"},el("i")), cur:el("div",{class:"meter"},el("i"),el("span",{class:"lim"})), note:el("td",{class:"muted"})};
     const test=el("button",{class:"small",onclick:()=>cmd({cmd:"test_motor",motor:m})},"Test");
-    const flip=el("button",{class:"small",title:"swap motor polarity in software",onclick:()=>cmd({cmd:"flip_motor",motor:m},"Flipped "+MN[m]+" — test again")},"Flip");
+    const flip=el("button",{class:"small",title:"swap motor polarity in software",onclick:()=>cmd({cmd:"flip_motor",motor:m},"Flipped "+MN[m]+", test again")},"Flip");
     tb.append(el("tr",{}, el("td",{},MN[m]), el("td",{},r.res), r.f, r.b, r.i, el("td",{},r.duty), el("td",{},r.cur), r.note, el("td",{},el("div",{class:"row"},test,flip))));
     motorRows.push(r);
   }
   const et=$("#encTable tbody");
   for(let m=0;m<6;m++){
-    const r={c:el("td",{class:"num ticker"}), rate:el("td",{class:"num ticker"}), range:el("td",{class:"num ticker"}), act:el("div",{class:"meter duty center"},el("i")), st:el("span",{class:"badge"},"—")};
+    const r={c:el("td",{class:"num ticker"}), rate:el("td",{class:"num ticker"}), range:el("td",{class:"num ticker"}), act:el("div",{class:"meter duty center"},el("i")), st:el("span",{class:"badge"},"-")};
     et.append(el("tr",{}, el("td",{},MN[m]), r.c, r.rate, r.range, el("td",{},r.act), el("td",{},r.st)));
     encRows.push(r);
   }
@@ -668,11 +668,11 @@ function buildTest(){
   $("#encReset").onclick = ()=>cmd({cmd:"reset_encoder_test"});
   $("#encDisable").onclick = ()=>cmd({cmd:"disable"},"Drivers off: turn the motors by hand");
 }
-function setBadge(b, r){ b.className="badge "+(r||""); b.textContent = r==="pending"?"—":r; }
+function setBadge(b, r){ b.className="badge "+(r||""); b.textContent = r==="pending"?"-":r; }
 function renderTest(){
   const hw=S.hw||{};
   const kv=$("#sysKv"); kv.replaceChildren();
-  const item=(k,ok,text)=>{ kv.append(el("span",{},k)); kv.append(el("span",{}, el("span",{class:"badge "+(ok===true?"pass":ok===false?"fail":"")}, ok===true?"ok":ok===false?"missing":"—"), " ", text||"")); };
+  const item=(k,ok,text)=>{ kv.append(el("span",{},k)); kv.append(el("span",{}, el("span",{class:"badge "+(ok===true?"pass":ok===false?"fail":"")}, ok===true?"ok":ok===false?"missing":"-"), " ", text||"")); };
   item("I/O expander (TCA9555)", hw.expander);
   item("Current ADC #1 (0x48)", hw.adc0, "motors 1-4");
   item("Current ADC #2 (0x49)", hw.adc1, "motors 5-6, VM");
@@ -711,7 +711,7 @@ function buildCalib(){
   JN.forEach((n,j)=>{ if(j!==4) cb.append(el("button",{onclick:()=>runJob("calibrate",j)},n)); });
   const tb=$("#calTable tbody");
   for(let j=0;j<6;j++){
-    const r={res:el("span",{class:"badge"},"—"), mm:el("td",{class:"num"}), meas:el("td",{class:"num"}), cur:el("td",{class:"num"}), home:el("td",{class:"num"}), soft:el("td",{class:"num"}), note:el("td",{class:"muted"}),
+    const r={res:el("span",{class:"badge"},"-"), mm:el("td",{class:"num"}), meas:el("td",{class:"num"}), cur:el("td",{class:"num"}), home:el("td",{class:"num"}), soft:el("td",{class:"num"}), note:el("td",{class:"muted"}),
       apply:el("button",{class:"small",onclick:()=>cmd({cmd:"apply_calibration",joint:j},"Applied "+JN[j]).then(loadConfig)},"Apply")};
     tb.append(el("tr",{}, el("td",{},JN[j]), el("td",{},r.res), r.mm, r.meas, r.cur, r.home, r.soft, r.note, el("td",{},r.apply)));
     calRows.push(r);
@@ -796,7 +796,7 @@ function drawHand(){
       el("div",{class:"row"}, el("button",{class:"primary",onclick:()=>runJob("self_test",-1)},"Run direction test"),
         el("button",{class:"small",onclick:()=>{ hw.j=0; handGo("start"); }},"Back to the start")));
     const t=el("table",{id:"handMotors"}); t.append(el("tr",{}, el("th",{},"Motor"), el("th",{},"Result"), el("th",{},"Note"), el("th",{},"")));
-    MN.forEach((n,m)=>t.append(el("tr",{}, el("td",{},n), el("td",{},el("span",{class:"badge"},"—")), el("td",{class:"muted"}),
+    MN.forEach((n,m)=>t.append(el("tr",{}, el("td",{},n), el("td",{},el("span",{class:"badge"},"-")), el("td",{class:"muted"}),
       el("td",{},el("button",{class:"small",onclick:()=>cmd({cmd:"flip_motor",motor:m},`Flipped ${n}: run the test again`).then(loadConfig)},"Flip")))));
     const nudge=el("div",{class:"row",style:"margin-top:8px"}, el("span",{class:"muted"},"Nudge +5:"));
     JN.forEach((n,jj)=>nudge.append(el("button",{class:"small",onclick:async()=>{

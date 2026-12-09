@@ -91,5 +91,5 @@ to the CSV.
 | TCA9555PWR | C465732 | Extended |
 | ADS1115IDGSR | C37593 | Extended |
 | 47 Ω 2512 1 W | C341654 | Extended |
-| Red 0805 LED | C84256 | — |
-| Green 0805 LED | C2297 | — |
+| Red 0805 LED | C84256 | - |
+| Green 0805 LED | C2297 | - |
