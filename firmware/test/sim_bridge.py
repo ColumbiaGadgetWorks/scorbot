@@ -129,6 +129,21 @@ async def api_ota(request):  # firmware updates: nothing to update in the simula
     return web.json_response(status)
 
 
+TEACH = {"points": [], "programs": []}  # saved positions and programs; the ESP32 keeps them in NVS
+
+
+async def api_teach(request):
+    global TEACH
+    if request.method == "POST":
+        TEACH = await request.json()
+        return web.json_response({"ok": True})
+    return web.json_response(TEACH)
+
+
+async def api_log(_):
+    return web.Response(text="simulator: no controller log")
+
+
 async def not_found(_):  # like the ESP32's captive-portal handler
     raise web.HTTPFound("/")
 
@@ -146,7 +161,9 @@ async def main(port):
                     web.post("/api/wifi", api_wifi), web.post("/api/reboot", api_wifi),
                     web.post("/api/sim", api_sim), web.get("/api/ota", api_ota),
                     web.post("/api/ota/check", api_ota), web.post("/api/ota/install", api_ota),
-                    web.post("/api/ota/upload", api_ota), web.get("/favicon.ico", not_found)])
+                    web.post("/api/ota/upload", api_ota), web.get("/api/teach", api_teach),
+                    web.post("/api/teach", api_teach), web.get("/api/log", api_log),
+                    web.get("/favicon.ico", not_found)])
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "127.0.0.1", port).start()

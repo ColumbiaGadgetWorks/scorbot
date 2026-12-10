@@ -1,6 +1,7 @@
 # Builds the controller firmware for every motor-driver variant, publishes the
 # web installer with that firmware on GitHub Pages, and attaches the firmware
-# zip to the "firmware-latest" release.
+# zip to the "firmware-latest" release. Pull requests run the tests and the
+# build only.
 name: firmware
 
 on:
@@ -10,10 +11,15 @@ on:
       - "firmware/**"
       - "flasher/**"
       - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "firmware/**"
+      - "flasher/**"
+      - ".github/workflows/firmware.yml"
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -40,6 +46,34 @@ jobs:
       - name: Web page command throttle
         run: node firmware/test/check_throttle.js
 
+  ui-test:
+    # The real web UI in Chromium against the firmware's robot core on the simulated arm.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: firmware/test/requirements.txt
+      - name: Build the simulator
+        run: |
+          git clone -q --depth 1 -b v1.7.18 https://github.com/DaveGamble/cJSON /tmp/cJSON
+          make -C firmware/test sim_server CJSON=/tmp/cJSON
+      - name: Install aiohttp, Playwright and Chromium
+        run: |
+          pip install -r firmware/test/requirements.txt
+          python -m playwright install --with-deps chromium
+      - name: UI test
+        run: python firmware/test/ui_test.py "$RUNNER_TEMP/screens"
+      - name: Upload screenshots
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-test-screens
+          path: ${{ runner.temp }}/screens
+
   build:
     runs-on: ubuntu-latest
     container: espressif/idf:v5.3.2
@@ -62,7 +96,7 @@ jobs:
     # The installer page plus the firmware just built, at
     # https://columbiagadgetworks.github.io/scorbot/
     if: github.ref == 'refs/heads/main'
-    needs: [host-tests, build]
+    needs: [host-tests, ui-test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -96,8 +130,10 @@ jobs:
 
   release:
     if: github.ref == 'refs/heads/main'
-    needs: [host-tests, build]
+    needs: [host-tests, ui-test, build]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4

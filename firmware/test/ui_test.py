@@ -3,7 +3,8 @@
 
     python3 firmware/test/ui_test.py [screenshot_dir]
 
-Needs: sim_server built (see Makefile), pip install aiohttp playwright.
+Needs: sim_server built (see Makefile), pip install -r firmware/test/requirements.txt,
+python -m playwright install chromium.
 """
 import asyncio
 import json
