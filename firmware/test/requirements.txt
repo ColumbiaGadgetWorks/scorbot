@@ -1,0 +1,3 @@
+# For sim_bridge.py and ui_test.py (CI pins them here; Renovate moves them).
+aiohttp==3.14.5
+playwright==1.65.3
