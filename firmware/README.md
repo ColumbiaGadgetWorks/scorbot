@@ -24,7 +24,8 @@ The `io` task runs on core 0 at 500 Hz. It reads these over I2C:
 
 Safety checks:
 - The E-stop removes VM. The firmware latches an `estop` mode until you clear it.
-- It also faults on DRV nFAULT, over-current (sustained for 500 ms) and following error.
+- It also faults on DRV nFAULT (5 ms), over-current with the motor not moving (`trip_ms`, 1 s by default) and following error.
+- Following error: a motor that is behind and not moving faults after 400 ms at high current (a jam, or a hand holding the arm) or 750 ms at low current (encoder or wiring), and a runaway (3× the limit) after 200 ms. The timer is leaky, so a hold that gives a little now and then still adds up. A motor that is slow but moving only slows the move down.
 
 Networking:
 - WiFi station mode. If it can't connect within 60 s, it also opens the AP `Scorbot-XXXX` (password `scorbot1`) with a captive portal at 192.168.4.1.

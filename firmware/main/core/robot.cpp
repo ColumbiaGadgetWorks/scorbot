@@ -177,9 +177,9 @@ void Robot::readInputs(float dt) {
         oc_ms_[m] += dt * 1000.f;
       else
         oc_ms_[m] = 0;
-      // The driver chops just above the trip, so a stall sits there.
-      // Wait long enough for the stall and following-error checks to name
-      // the problem first; this catches sustained overload while moving.
+      // A backstop for current the limit can't bring down, which also covers
+      // homing, calibration and the motor test (no following-error check
+      // there). Slow enough that the stall check names a jam first.
       if (oc_ms_[m] > cfg_.trip_ms) {
         char buf[48];
         std::snprintf(buf, sizeof(buf), "over-current on motor %d", m + 1);
@@ -332,7 +332,10 @@ void Robot::control(float dt) {
       // never broke away at all.
       const bool full = std::fabs(out) >= 0.95f * cap;
       if (full) worst = std::max(worst, ratio);
-      const bool still = std::fabs(mvel_[m]) < 0.3f * cfg_.joint[j].counts_per_unit;  // < 0.3 deg/s
+      // Not moving: under 0.3 deg/s, or under 1 deg/s while pushing as hard as
+      // it can (a hand holding the arm gives a little; a motor at full drive
+      // that is merely slow still makes many deg/s).
+      const bool still = std::fabs(mvel_[m]) < (full ? 1.f : 0.3f) * cfg_.joint[j].counts_per_unit;
       // Behind and not moving: use the current to tell what's wrong. Pushing
       // hard against something draws current (jam); driving with no current and
       // no counts means the encoder stopped (or the motor isn't connected). A
@@ -356,6 +359,7 @@ void Robot::control(float dt) {
       const bool have_i = !std::isnan(st_.current[m]);
       const bool high_i = have_i && st_.current[m] > 0.5f * mc.trip_a;
       const bool driven = std::fabs(out) > 0.4f;
+      // The condition sets how long to wait and what to call it when it trips.
       const char* why = nullptr;
       float after_ms = 0;
       if (ratio > 3.f) {
@@ -363,7 +367,7 @@ void Robot::control(float dt) {
         after_ms = 200.f;
       } else if (stuck && high_i) {
         why = "motor %d jammed: not moving at high current";
-        after_ms = 1000.f;
+        after_ms = 400.f;
       } else if (stuck && have_i && driven) {
         why = "motor %d not moving while driven, low current (encoder or wiring?)";
         after_ms = 750.f;
@@ -371,14 +375,13 @@ void Robot::control(float dt) {
         why = "following error on motor %d: not moving (jam or encoder?)";
         after_ms = 750.f;
       }
-      if (why) {
-        if (why != fe_why_[m]) fe_ms_[m] = 0;  // a different condition starts its own timer
-        fe_why_[m] = why;
-        fe_ms_[m] += dt * 1000.f;
-      } else {
-        fe_ms_[m] = 0;
-        fe_why_[m] = nullptr;
-      }
+      // One timer for all of them, leaky: it counts up while something is
+      // wrong and down as fast otherwise. A hold that gives a little now and
+      // then (a hand) still adds up, where a reset on every moving sample never
+      // let it trip (each give reads as moving for ~50 ms through the velocity
+      // filter); a motor stuck less than half the time drains away. Switching
+      // between conditions keeps the time.
+      fe_ms_[m] = why ? fe_ms_[m] + dt * 1000.f : std::max(0.f, fe_ms_[m] - dt * 1000.f);
       if (why && fe_ms_[m] > after_ms) {
         char buf[80];
         std::snprintf(buf, sizeof(buf), why, m + 1);

@@ -623,6 +623,69 @@ static void TestGripperGrasps() {
   CHECK(std::fabs(r.sim.jointDeg(kGripper) - 20.f) < 0.5f, "gripper at %.1f mm", r.sim.jointDeg(kGripper));
 }
 
+// A hand stopping the base mid-move. slip_every_ms > 0: the hand gives a
+// little now and then (lets the arm move for 5 ms, ~0.25 deg), which used to
+// restart the fault timer every time. Returns ms from grabbing to the fault, or -1.
+static int HoldBase(int slip_every_ms, char* fault, size_t fault_len) {
+  Rig r;
+  r.run(0.05f);
+  r.robot.enable();
+  float tgt[kJoints] = {};
+  bool use[kJoints] = {};
+  tgt[kBase] = r.robot.status().pos[kBase] + 90.f;
+  use[kBase] = true;
+  r.robot.moveTo(tgt, use, 1.f);
+  r.run(0.3f);  // under way at full speed
+  const auto faulted = [&] { return r.robot.status().mode == Mode::kFault; };
+  const uint32_t t0 = r.sim.t_ms;
+  while (r.sim.t_ms - t0 < 5000 && !faulted()) {
+    r.sim.jammed[kBase] = true;
+    if (slip_every_ms <= 0) {
+      r.run(5.f, faulted);
+      break;
+    }
+    if (r.run(slip_every_ms / 1000.f, faulted)) break;
+    r.sim.jammed[kBase] = false;
+    r.run(0.005f, faulted);
+  }
+  std::snprintf(fault, fault_len, "%s", r.robot.status().fault);
+  return faulted() ? static_cast<int>(r.sim.t_ms - t0) : -1;
+}
+
+static void TestHandRestraint() {
+  std::puts("safety: a hand holding a joint mid-move faults quickly, even one that gives a little");
+  char fault[64];
+  const int firm = HoldBase(0, fault, sizeof(fault));
+  std::printf("  firm hold: fault after %d ms\n", firm);
+  CHECK(firm > 0 && firm < 800, "firm hold: fault after %d ms '%s'", firm, fault);
+  CHECK(std::strstr(fault, "motor 1 jammed") != nullptr, "fault '%s'", fault);
+  const int slipping = HoldBase(200, fault, sizeof(fault));
+  std::printf("  hold that slips every 200 ms: fault after %d ms\n", slipping);
+  CHECK(slipping > 0 && slipping < 1500, "slipping hold: fault after %d ms '%s'", slipping, fault);
+  CHECK(std::strstr(fault, "motor 1 jammed") != nullptr, "fault '%s'", fault);
+}
+
+static void TestFastMovesNoFault() {
+  std::puts("move: full-speed moves on every arm joint at once, back and forth, no fault");
+  Rig r;
+  r.run(0.05f);
+  r.robot.enable();
+  const float d[kJoints] = {60.f, 30.f, -40.f, 40.f, 90.f, 0.f};
+  for (int k = 0; k < 4; ++k) {
+    float tgt[kJoints] = {};
+    bool use[kJoints] = {};
+    for (int j = 0; j < kRoll + 1; ++j) {
+      tgt[j] = r.robot.status().pos[j] + (k % 2 ? -d[j] : d[j]);
+      use[j] = true;
+    }
+    CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+    r.run(20.f, [&] { return r.idle() || r.robot.status().mode == Mode::kFault; });
+    CHECK(r.robot.status().mode == Mode::kIdle, "move %d: mode %s fault '%s'", k, ModeName(r.robot.status().mode),
+          r.robot.status().fault);
+    if (r.robot.status().mode != Mode::kIdle) return;
+  }
+}
+
 int main() {
   TestEnableAndMove();
   TestHomeAll();
@@ -646,6 +709,8 @@ int main() {
   TestStictionStillMoves();
   TestLimpTeach();
   TestGripperGrasps();
+  TestHandRestraint();
+  TestFastMovesNoFault();
   std::printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }
