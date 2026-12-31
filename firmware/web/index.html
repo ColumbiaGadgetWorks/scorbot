@@ -242,8 +242,9 @@ button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
         <label>Password<input name="password" type="password" placeholder="unchanged"></label>
         <label>Access-point password<input name="ap_password" type="password" placeholder="unchanged"></label>
         <label>Hostname<input name="hostname" placeholder="scorbot"></label>
-        <label>API key (optional)<input name="api_key" type="password" placeholder="unchanged"></label>
+        <label>API key<input name="api_key" type="password" placeholder="unchanged"></label>
       </form>
+      <p class="hint" id="noKey" hidden>⚠ No API key is set: everyone on this network can move the arm. Set one here, then enter it below in each browser that may use it. Change the access-point password too: it is the same on every controller until you do.</p>
       <div class="row" style="margin-top:10px"><button id="wifiSave" class="primary">Save and reboot</button><span class="muted" id="netInfo"></span></div>
       <div class="row" style="margin-top:10px"><label class="muted" style="font-size:12px">API key used by this browser <input id="myKey" type="password" style="width:140px"></label></div>
     </div>
@@ -320,7 +321,7 @@ function toast(msg, ms=2600){ logEvent("message: "+msg); const t=$("#toast"); t.
 // as {"t":"info"} JSON, only when they change.
 // ---------------------------------------------------------------------------
 const MODES = ["disabled","idle","moving","jog","homing","calibrating","test","fault","estop"];  // scorbot::Mode
-const LIVE = {magic:0x5342, version:1, size:284};
+const LIVE = {magic:0x5342, version:2, size:288};
 let INFO = {mtest:Array.from({length:6},()=>({r:"pending",note:""})), cal:Array.from({length:6},()=>({r:"pending",note:""})), hw:{}};
 const utf8 = new TextDecoder();
 function cstr(buf, off, n){ const b=new Uint8Array(buf, off, n), z=b.indexOf(0); return utf8.decode(z<0?b:b.subarray(0,z)); }
@@ -338,7 +339,7 @@ function decodeLive(buf){
     pos:new Float32Array(buf, 16, 6), tgt:new Float32Array(buf, 40, 6), duty:new Float32Array(buf, 64, 6),
     cur:new Float32Array(buf, 88, 6),  // NaN = no ADC
     counts:new Int32Array(buf, 112, 6), emin:new Int32Array(buf, 136, 6), emax:new Int32Array(buf, 160, 6),
-    fault:cstr(buf, 188, 64), phase:cstr(buf, 252, 32),
+    fault:cstr(buf, 188, 64), phase:cstr(buf, 252, 32), stops:new Uint32Array(buf, 284, 1)[0],
   }, {mtest:INFO.mtest, cal:INFO.cal, hw:Object.assign({}, INFO.hw, {rssi:new Int8Array(buf, 11, 1)[0], uptime:new Uint32Array(buf, 184, 1)[0]})});
 }
 let staleWarned = false, badFrames = 0;
@@ -652,7 +653,7 @@ function buildTest(){
   for(let m=0;m<6;m++){
     const r={res:el("span",{class:"badge"},"-"), f:el("td",{class:"num"}), b:el("td",{class:"num"}), i:el("td",{class:"num"}),
       duty:el("div",{class:"meter duty center"},el("i")), cur:el("div",{class:"meter"},el("i"),el("span",{class:"lim"})), note:el("td",{class:"muted"})};
-    const test=el("button",{class:"small",onclick:()=>cmd({cmd:"test_motor",motor:m})},"Test");
+    const test=el("button",{class:"small",onclick:async()=>{ if(!S.enabled){ const r=await cmd({cmd:"enable"}); if(!r.ok) return; } cmd({cmd:"test_motor",motor:m}); }},"Test");
     const flip=el("button",{class:"small",title:"swap motor polarity in software",onclick:()=>cmd({cmd:"flip_motor",motor:m},"Flipped "+MN[m]+", test again")},"Flip");
     tb.append(el("tr",{}, el("td",{},MN[m]), el("td",{},r.res), r.f, r.b, r.i, el("td",{},r.duty), el("td",{},r.cur), r.note, el("td",{},el("div",{class:"row"},test,flip))));
     motorRows.push(r);
@@ -909,7 +910,7 @@ async function loadConfig(){
   try{
     const c = await Conn.rest("/api/config"); if(c && c.joints){ CFG=c; renderConfig(); }
     loadTeach();
-    const w = await Conn.rest("/api/wifi"); if(w){ const f=$("#wifiForm"); f.ssid.value=w.ssid||""; f.hostname.value=w.hostname||""; }
+    const w = await Conn.rest("/api/wifi"); if(w){ const f=$("#wifiForm"); f.ssid.value=w.ssid||""; f.hostname.value=w.hostname||""; $("#noKey").hidden = w.has_api_key!==false; }
   }catch(e){ /* offline */ }
 }
 function renderConfig(){
@@ -1291,6 +1292,8 @@ function renderTeach(){
 const sleep = ms=>new Promise(r=>setTimeout(r,ms));
 function checkRun(){
   if (RUN.stop) throw new Error("stopped");
+  // Stopped from somewhere else: another browser, a script, the E-stop.
+  if (S && S.stops > RUN.stops) throw new Error(S.fault || "stopped from another place");
   if (!S || !S.enabled || S.mode==="fault" || S.mode==="estop") throw new Error((S&&S.fault)||"motors are off");
 }
 // Waits for the move the controller just accepted: at least its planned time,
@@ -1322,10 +1325,13 @@ async function runProgram(){
   if (RUN.on) return;
   const prg = curPrg();
   if (!prg.steps.length) return toast("The program has no steps");
-  if (!await ensureEnabled()) return;
+  const away = JN.slice(0,5).filter((n,j)=>!S.homed[j]);
+  if (away.length && !confirm("Not homed: "+away.join(", ")+". The arm would go to the wrong places if it was restarted since the positions were taught. Run anyway?")) return;
+  const on = await cmd({cmd:"enable"});
+  if (!on.ok) return;
   if (S.limp) await cmd({cmd:"limp", mask:0});
   let rep = parseInt($("#prgRep").value); if (!(rep >= 0)) rep = 1;
-  Object.assign(RUN, {on:true, stop:false, step:0, loop:0}); renderTeach();
+  Object.assign(RUN, {on:true, stop:false, step:0, loop:0, stops:on.stops}); renderTeach();
   try {
     for (let n=0; rep===0 || n<rep; n++) {
       for (let i=0; i<prg.steps.length; i++) { RUN.step=i; RUN.loop=n; renderTeach(); await runStep(prg.steps[i]); }

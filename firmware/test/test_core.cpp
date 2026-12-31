@@ -166,7 +166,9 @@ static void TestMotorTestFindsReversedMotor() {
   CHECK(r.run(5.f, [&] { return r.robot.status().mode != Mode::kTest; }), "test timed out");
   CHECK(r.robot.motorTest(kElbow).result == Result::kWarn, "result %s '%s'",
         ResultName(r.robot.motorTest(kElbow).result), r.robot.motorTest(kElbow).note);
+  CHECK(!r.robot.status().enabled, "a reversed motor must not be held after the test");
   r.robot.flipMotorDir(kElbow);
+  CHECK(r.robot.enable(), "%s", r.robot.lastError());
   r.robot.testMotor(kElbow);
   r.run(5.f, [&] { return r.robot.status().mode != Mode::kTest; });
   CHECK(r.robot.motorTest(kElbow).result == Result::kPass, "after flip: %s '%s'",
@@ -187,6 +189,51 @@ static void TestSelfTest() {
   CHECK(r.robot.motorTest(kGripper).result == Result::kFail, "jammed gripper: %s",
         ResultName(r.robot.motorTest(kGripper).result));
   CHECK(r.robot.status().enabled, "should stay enabled after the self-test");
+}
+
+static void TestSelfTestReversedMotorStaysPut() {
+  std::puts("test: the self-test never lets a reversed motor run away");
+  for (int m = 0; m < kMotors; ++m) {
+    Rig r;
+    r.sim.motor_polarity[m] = -1;
+    r.run(0.05f);
+    float start[kMotors], far = 0;
+    std::copy(r.sim.mcount, r.sim.mcount + kMotors, start);
+    r.robot.enable();
+    CHECK(r.robot.selfTest(), "%s", r.robot.lastError());
+    CHECK(r.run(20.f, [&] {
+      for (int k = 0; k < kMotors; ++k) far = std::max(far, std::fabs(r.sim.mcount[k] - start[k]));
+      return r.robot.status().mode != Mode::kTest;
+    }), "self-test timed out");
+    r.run(1.f);
+    for (int k = 0; k < kMotors; ++k) far = std::max(far, std::fabs(r.sim.mcount[k] - start[k]));
+    CHECK(far < 10.f * 150.f, "motor %d reversed: something moved %.0f counts", m, far);
+    CHECK(!r.robot.status().enabled, "motor %d reversed: still enabled", m);
+    CHECK(r.robot.motorTest(m).result == Result::kWarn, "motor %d: %s", m, r.robot.motorTest(m).note);
+  }
+}
+
+static void TestDirectionChangesSwitchMotorsOff() {
+  std::puts("safety: changing a direction or a limit with the motors on switches them off; a gain does not");
+  Rig r;
+  r.run(0.05f);
+  r.robot.enable();
+  const uint32_t stops = r.robot.status().stops;
+  RobotConfig before = r.cfg;
+  r.cfg.motor[kBase].kp *= 1.1f;
+  r.robot.configEdited(before);
+  CHECK(r.robot.status().enabled, "a gain change should not stop the arm");
+  before = r.cfg;
+  r.cfg.joint[kBase].soft_max -= 100.f;
+  r.robot.configEdited(before);
+  CHECK(!r.robot.status().enabled, "a new limit must not pull the arm");
+  r.robot.enable();
+  r.robot.invertJoint(kBase);
+  CHECK(!r.robot.status().enabled, "inverting a joint must switch the motors off");
+  r.robot.enable();
+  r.robot.flipMotorDir(kBase);
+  CHECK(!r.robot.status().enabled, "flipping a motor must switch the motors off");
+  CHECK(r.robot.status().stops == stops + 3, "stops counted %u", static_cast<unsigned>(r.robot.status().stops - stops));
 }
 
 static void TestEStopAndFaults() {
@@ -475,8 +522,21 @@ static void TestZeroHereKeepsLimits() {
   r.run(20.f, [&] { return r.idle(); });
   r.run(0.3f);
   r.robot.setZeroHere(kElbow);  // the user calls this spot 120 now: frame shifts +60
-  const float smax = jc.soft_max, smin = jc.soft_min;
-  CHECK(std::fabs(smax - 188.5f) < 0.5f && std::fabs(smin - (-68.5f)) < 0.5f, "limits %.1f .. %.1f", smin, smax);
+  const auto reach = [&](float to) {
+    tgt[kElbow] = to;
+    CHECK(r.robot.moveTo(tgt, use, 1.f), "%s", r.robot.lastError());
+    return r.robot.moveTarget(kElbow);
+  };
+  CHECK(std::fabs(reach(500.f) - 188.5f) < 0.5f, "upper limit %.1f", r.robot.moveTarget(kElbow));
+  r.robot.stop();
+  CHECK(std::fabs(reach(-500.f) - (-68.5f)) < 0.5f, "lower limit %.1f", r.robot.moveTarget(kElbow));
+  r.robot.stop();
+  CHECK(jc.soft_max == 128.5f && jc.soft_min == -128.5f, "saved limits changed: %.1f .. %.1f", jc.soft_min, jc.soft_max);
+  // Homing brings the calibrated frame back, and the limits with it.
+  CHECK(r.robot.home(kElbow), "%s", r.robot.lastError());
+  CHECK(r.run(120.f, [&] { return r.idle() || r.robot.status().mode == Mode::kFault; }), "homing timed out");
+  CHECK(r.robot.status().homed[kElbow], "not homed: %s", r.robot.status().fault);
+  CHECK(std::fabs(reach(500.f) - 128.5f) < 0.5f, "after homing: upper limit %.1f", r.robot.moveTarget(kElbow));
 }
 
 static void TestElbowFollowsShoulder() {
@@ -695,6 +755,8 @@ int main() {
   TestCalibrateGripper();
   TestMotorTestFindsReversedMotor();
   TestSelfTest();
+  TestSelfTestReversedMotorStaysPut();
+  TestDirectionChangesSwitchMotorsOff();
   TestEStopAndFaults();
   TestFaultFiltering();
   TestOverCurrent();

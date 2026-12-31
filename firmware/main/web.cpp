@@ -76,7 +76,21 @@ esp_err_t SendError(httpd_req_t* req, const char* status, const char* msg) {
   return SendJson(req, j);
 }
 
+// A browser names the page a request comes from. Only the controller's own page
+// may command it: otherwise any website open on this network could move the arm.
+// Scripts send no Origin and are not affected.
+bool SameOrigin(httpd_req_t* req) {
+  if (httpd_req_get_hdr_value_len(req, "Origin") == 0) return true;
+  char origin[128] = "", host[112] = "";
+  if (httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
+      httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK)
+    return false;
+  const char* sep = std::strstr(origin, "://");
+  return sep && std::strcmp(sep + 3, host) == 0;
+}
+
 bool Authorized(httpd_req_t* req) {
+  if (!SameOrigin(req)) return false;
   if (g_app->net->api_key.empty()) return true;
   char key[65] = "";
   return httpd_req_get_hdr_value_str(req, "X-API-Key", key, sizeof(key)) == ESP_OK && g_app->net->api_key == key;
@@ -161,7 +175,9 @@ esp_err_t PostConfig(httpd_req_t* req) {
   if (!msg) return SendError(req, "400 Bad Request", "body must be JSON");
   {
     Locked l;
+    const scorbot::RobotConfig before = *g_app->cfg;
     settings::RobotFromJson(msg.get(), *g_app->cfg);
+    g_app->robot->configEdited(before);
   }
   SaveRobotConfig();
   return GetConfig(req);
@@ -254,7 +270,7 @@ esp_err_t PostOtaUpload(httpd_req_t* req) {
 
 // WebSocket: commands in, {"t":"reply",...} out; state is pushed by Broadcaster.
 esp_err_t Ws(httpd_req_t* req) {
-  if (req->method == HTTP_GET) return ESP_OK;  // handshake
+  if (req->method == HTTP_GET) return SameOrigin(req) ? ESP_OK : ESP_FAIL;  // handshake; failing closes the socket
   httpd_ws_frame_t f = {};
   f.type = HTTPD_WS_TYPE_TEXT;
   if (httpd_ws_recv_frame(req, &f, 0) != ESP_OK) return ESP_FAIL;

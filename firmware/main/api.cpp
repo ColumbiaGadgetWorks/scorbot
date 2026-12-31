@@ -88,6 +88,7 @@ cJSON* State(const Robot& robot, const RobotConfig& cfg, const HwInfo& hw) {
   cJSON_AddItemToObject(o, "vm", Num(R(s.vm, 2)));
   cJSON_AddBoolToObject(o, "drv_fault", s.driver_fault);
   cJSON_AddNumberToObject(o, "limp", s.limp);
+  cJSON_AddNumberToObject(o, "stops", s.stops);
 
   cJSON_AddItemToObject(o, "pos", Arr(s.pos, kJoints, [](float v) { return Num(R(v, 2)); }));
   cJSON_AddItemToObject(o, "tgt", Arr(s.target, kJoints, [](float v) { return Num(R(v, 2)); }));
@@ -157,6 +158,7 @@ void FillLive(const Robot& robot, const RobotConfig& cfg, const HwInfo& hw, wire
   w.uptime_s = hw.uptime_s;
   std::snprintf(w.fault, sizeof(w.fault), "%s", s.fault);
   std::snprintf(w.phase, sizeof(w.phase), "%s", s.phase);
+  w.stops = s.stops;
 }
 
 
@@ -171,6 +173,7 @@ void Command(Robot& robot, RobotConfig& cfg, const cJSON* msg, cJSON* reply, boo
 
   if (!std::strcmp(cmd, "enable")) {
     ok = robot.enable();
+    cJSON_AddNumberToObject(reply, "stops", robot.status().stops);
   } else if (!std::strcmp(cmd, "disable")) {
     robot.disable();
   } else if (!std::strcmp(cmd, "stop")) {
