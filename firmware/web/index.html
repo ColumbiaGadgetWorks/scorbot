@@ -653,7 +653,7 @@ function buildTest(){
   for(let m=0;m<6;m++){
     const r={res:el("span",{class:"badge"},"-"), f:el("td",{class:"num"}), b:el("td",{class:"num"}), i:el("td",{class:"num"}),
       duty:el("div",{class:"meter duty center"},el("i")), cur:el("div",{class:"meter"},el("i"),el("span",{class:"lim"})), note:el("td",{class:"muted"})};
-    const test=el("button",{class:"small",onclick:async()=>{ if(!S.enabled){ const r=await cmd({cmd:"enable"}); if(!r.ok) return; } cmd({cmd:"test_motor",motor:m}); }},"Test");
+    const test=el("button",{class:"small",onclick:async()=>{ const r=await cmd({cmd:"enable"}); if(r.ok) cmd({cmd:"test_motor",motor:m}); }},"Test");
     const flip=el("button",{class:"small",title:"swap motor polarity in software",onclick:()=>cmd({cmd:"flip_motor",motor:m},"Flipped "+MN[m]+", test again")},"Flip");
     tb.append(el("tr",{}, el("td",{},MN[m]), el("td",{},r.res), r.f, r.b, r.i, el("td",{},r.duty), el("td",{},r.cur), r.note, el("td",{},el("div",{class:"row"},test,flip))));
     motorRows.push(r);
@@ -664,7 +664,7 @@ function buildTest(){
     et.append(el("tr",{}, el("td",{},MN[m]), r.c, r.rate, r.range, el("td",{},r.act), el("td",{},r.st)));
     encRows.push(r);
   }
-  $("#selfTestBtn").onclick = async ()=>{ if(!S.enabled){ const r=await cmd({cmd:"enable"}); if(!r.ok) return; } cmd({cmd:"self_test"}); };
+  $("#selfTestBtn").onclick = async ()=>{ const r=await cmd({cmd:"enable"}); if(r.ok) cmd({cmd:"self_test"}); };
   $("#swReset").onclick = ()=>cmd({cmd:"reset_switch_test"});
   $("#encReset").onclick = ()=>cmd({cmd:"reset_encoder_test"});
   $("#encDisable").onclick = ()=>cmd({cmd:"disable"},"Drivers off: turn the motors by hand");
@@ -740,7 +740,8 @@ function buildCalib(){
   }
 }
 async function runJob(kind, j){
-  if(!S.enabled){ const r=await cmd({cmd:"enable"}); if(!r.ok) return; }
+  // always: right after a Flip the page may not know yet that the motors went off
+  const r=await cmd({cmd:"enable"}); if(!r.ok) return;
   cmd({cmd:kind, joint:j});
 }
 // Hand calibration wizard. Per joint: check direction, mark one end, mark the
