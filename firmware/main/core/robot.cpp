@@ -254,7 +254,17 @@ void Robot::control(float dt) {
   for (int m = 0; m < kMotors; ++m) {
     const MotorConfig& mc = cfg_.motor[m];
     const int j = (m == 3 || m == 4) ? kPitch : m;
-    if (open_loop_ && m == test_motor_) {  // motor test: this motor runs open loop
+    // Motor test: directions aren't proven yet, and a motor wired backwards runs
+    // away as soon as the position loop holds it. So nothing is held: the motor
+    // under test runs open loop, the others get no drive.
+    if (st_.mode == Mode::kTest && m != test_motor_) {
+      st_.duty[m] = 0;
+      hal_.setMotor(m, 0);
+      integ_[m] = 0;
+      fe_ms_[m] = 0;
+      continue;
+    }
+    if (open_loop_ && m == test_motor_) {
       st_.duty[m] = open_duty_[m];
       hal_.setMotor(m, open_duty_[m] * mc.motor_dir);
       integ_[m] = 0;
@@ -400,10 +410,10 @@ void Robot::control(float dt) {
 
 void Robot::softRange(int j, float shoulder_u, float& lo, float& hi) const {
   const JointConfig& jc = cfg_.joint[j];
-  lo = std::min(jc.soft_min, jc.soft_max);
-  hi = std::max(jc.soft_min, jc.soft_max);
+  lo = std::min(jc.soft_min, jc.soft_max) + zero_shift_[j];
+  hi = std::max(jc.soft_min, jc.soft_max) + zero_shift_[j];
   if (j == kElbow && cfg_.elbow_couple != 0.f && st_.homed[kShoulder]) {
-    const float off = cfg_.elbow_couple * (shoulder_u - cfg_.elbow_ref);
+    const float off = cfg_.elbow_couple * (shoulder_u - zero_shift_[kShoulder] - cfg_.elbow_ref);
     lo += off;
     hi += off;
   }
@@ -462,6 +472,7 @@ bool Robot::setLimp(uint8_t mask) {
 }
 
 void Robot::fault(const char* why) {
+  ++st_.stops;
   hal_.enableDrivers(false);
   st_.enabled = false;
   open_loop_ = false;
@@ -494,7 +505,22 @@ bool Robot::enable() {
   return true;
 }
 
+void Robot::configEdited(const RobotConfig& before) {
+  if (!st_.enabled) return;
+  bool moves = before.pitch_sign != cfg_.pitch_sign || before.roll_sign != cfg_.roll_sign ||
+               before.elbow_couple != cfg_.elbow_couple || before.elbow_ref != cfg_.elbow_ref;
+  for (int m = 0; m < kMotors; ++m)
+    moves |= before.motor[m].motor_dir != cfg_.motor[m].motor_dir || before.motor[m].enc_dir != cfg_.motor[m].enc_dir;
+  for (int j = 0; j < kJoints; ++j) {
+    const JointConfig &a = before.joint[j], &b = cfg_.joint[j];
+    moves |= a.counts_per_unit != b.counts_per_unit || a.home_pos != b.home_pos || a.soft_min != b.soft_min ||
+             a.soft_max != b.soft_max || a.continuous != b.continuous;
+  }
+  if (moves) disable();
+}
+
 void Robot::disable() {
+  if (st_.enabled) ++st_.stops;
   hal_.enableDrivers(false);
   st_.enabled = false;
   open_loop_ = false;
@@ -511,6 +537,7 @@ void Robot::disable() {
 
 void Robot::stop() {
   if (!st_.enabled) return;
+  ++st_.stops;
   open_loop_ = false;
   phase_ = Phase::kNone;
   queue_len_ = 0;
@@ -649,6 +676,16 @@ void Robot::nextQueued() {
     st_.busy_joint = -1;
     phase_ = Phase::kNone;
     st_.phase[0] = 0;
+    if (st_.mode == Mode::kTest) {
+      // A motor that turned against its encoder would run away once held.
+      for (int k = 0; k < queue_pos_; ++k) {
+        const MotorTestResult& r = mtest_[queue_[k]];
+        if (r.delta_fwd < 0 && r.delta_rev > 0) {
+          disable();
+          break;
+        }
+      }
+    }
     holdHere();
     open_loop_ = false;
     test_motor_ = -1;
@@ -801,6 +838,7 @@ void Robot::runJob(float dt) {
       if (!on) {
         // home_dir-side edge of the switch, approached the same way every time.
         zero_[j] = jointCounts(j);
+        zero_shift_[j] = 0;
         st_.homed[j] = true;
         if (job_is_calib_) calib_[j].home_counts = static_cast<int32_t>(zero_[j]);
         jvel_[j] = 0;
@@ -824,6 +862,7 @@ void Robot::runJob(float dt) {
       if (blocked(j, dt)) {
         jvel_[j] = 0;
         zero_[j] = jointCounts(j) - jc.home_pos * cpu;  // closed = 0 mm
+        zero_shift_[j] = 0;
         st_.homed[j] = true;
         if (job_is_calib_) {
           calib_[j].home_counts = static_cast<int32_t>(zero_[j]);
@@ -896,7 +935,7 @@ void Robot::runJob(float dt) {
         const JointConfig& sc = cfg_.joint[kShoulder];
         couple_s0_ = jtarget_[kShoulder];
         const float s0 = countsToUnit(kShoulder, couple_s0_);
-        couple_ds_ = (s0 + 21.f < std::max(sc.soft_min, sc.soft_max)) ? 20.f : -20.f;
+        couple_ds_ = (s0 + 21.f < std::max(sc.soft_min, sc.soft_max) + zero_shift_[kShoulder]) ? 20.f : -20.f;
         setPhase(Phase::kCalCoupleShoulder, "tilting shoulder");
       }
       break;
@@ -1082,8 +1121,9 @@ bool Robot::handFinish(int j) {
   else
     std::snprintf(r.note, sizeof(r.note), "%.1f counts/%s", r.counts_per_unit, unit);
   applyCalibration(j);
-  if (j == kElbow && st_.homed[kShoulder]) cfg_.elbow_ref = countsToUnit(kShoulder, jointCounts(kShoulder));
+  if (j == kElbow && st_.homed[kShoulder]) cfg_.elbow_ref = countsToUnit(kShoulder, jointCounts(kShoulder)) - zero_shift_[kShoulder];
   zero_[j] = zero;
+  zero_shift_[j] = 0;
   st_.homed[j] = true;
   jtarget_[j] = jointCounts(j);
   hand_j_ = -1;
@@ -1111,7 +1151,9 @@ bool Robot::applyCalibration(int j) {
 }
 
 void Robot::flipMotorDir(int m) {
-  if (m >= 0 && m < kMotors) cfg_.motor[m].motor_dir = -cfg_.motor[m].motor_dir;
+  if (m < 0 || m >= kMotors) return;
+  if (st_.enabled) disable();  // the loop would drive it the wrong way from the next tick
+  cfg_.motor[m].motor_dir = -cfg_.motor[m].motor_dir;
 }
 
 void Robot::invertJoint(int j) {
@@ -1127,15 +1169,18 @@ void Robot::invertJoint(int j) {
     // Same motor targets in the new sign: nothing moves.
     jtarget_[j] = -jtarget_[j];
     zero_[j] = -zero_[j];
+    zero_shift_[j] = 0;
     traj_from_[j] = -traj_from_[j];
     traj_to_[j] = -traj_to_[j];
     jvel_[j] = 0;
     st_.homed[j] = false;
     return;
   }
+  if (st_.enabled) disable();  // the position changes sign, the target would not
   if (j == kShoulder || j == kElbow) cfg_.elbow_couple = 0;  // re-run elbow calibration
   cfg_.motor[j].enc_dir = -cfg_.motor[j].enc_dir;
   cfg_.motor[j].motor_dir = -cfg_.motor[j].motor_dir;
+  zero_shift_[j] = 0;
   // Same physical homing direction in the new joint sign.
   cfg_.joint[j].home_dir = -cfg_.joint[j].home_dir;
   st_.homed[j] = false;
@@ -1143,16 +1188,12 @@ void Robot::invertJoint(int j) {
 
 void Robot::setZeroHere(int j) {
   if (j < 0 || j >= kJoints) return;
-  JointConfig& jc = cfg_.joint[j];
+  const JointConfig& jc = cfg_.joint[j];
   // The soft limits mark physical stops found by calibration. Re-zeroing moves
   // the frame, so shift them with it or the range ends up lopsided (e.g. the
-  // elbow stopping well short of its stop on one side).
-  if (st_.homed[j] && !jc.continuous) {
-    const float shift = jc.home_pos - countsToUnit(j, jointCounts(j));
-    jc.soft_min += shift;
-    jc.soft_max += shift;
-    if (j == kShoulder) cfg_.elbow_ref += shift;
-  }
+  // elbow stopping well short of its stop on one side). Only until the next
+  // homing, which brings the calibrated frame back: the config keeps its limits.
+  if (st_.homed[j] && !jc.continuous) zero_shift_[j] += jc.home_pos - countsToUnit(j, jointCounts(j));
   zero_[j] = jointCounts(j);
   jtarget_[j] = zero_[j];
   st_.homed[j] = true;

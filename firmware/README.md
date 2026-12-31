@@ -11,7 +11,7 @@ The `control` task runs on core 1 at 1 kHz. It does the following:
 - Runs PID with synchronized trapezoid moves.
 - Drives six DRV8874 carriers with 20 kHz PWM. The default build is for the
   carrier in `hardware/drv8874-carrier` (CS 1.08 V/A, about 3.1 A driver
-  limit, 2.5 A software trip, settable in the UI). For Pololu carriers, pick
+  limit, 2.9 A software trip, settable in the UI). For Pololu carriers, pick
   "Motor driver carriers" in `idf.py menuconfig` (Scorbot menu): #4035
   DRV8874 (1.12 V/A, about 2.9 A) or #4036 DRV8876 (2.49 V/A, 1.33 A limit,
   1.2 A trip).
@@ -25,6 +25,8 @@ The `io` task runs on core 0 at 500 Hz. It reads these over I2C:
 Safety checks:
 - The E-stop removes VM. The firmware latches an `estop` mode until you clear it.
 - It also faults on DRV nFAULT (5 ms), over-current with the motor not moving (`trip_ms`, 1 s by default) and following error.
+- If the I/O expander stops answering, the E-stop can't be read any more: the firmware treats that as lost motor power.
+- The motor test gives no drive to the other motors, and switches everything off if a motor turned against its encoder. Changing a direction, a limit or a scale switches the motors off too.
 - Following error: a motor that is behind and not moving faults after 400 ms at high current (a jam, or a hand holding the arm) or 750 ms at low current (encoder or wiring), and a runaway (3× the limit) after 200 ms. The timer is leaky, so a hold that gives a little now and then still adds up. A motor that is slow but moving only slows the move down.
 
 Networking:
@@ -88,15 +90,15 @@ API: `GET /api/ota` (status), `POST /api/ota/check`, `POST /api/ota/install`,
 | Endpoint | |
 |---|---|
 | `GET /api/state` | Full state as JSON (for scripts; the web UI uses `/ws`). |
-| `/ws` | WebSocket. Pushes the live state as a binary frame at 20 Hz, plus `{"t":"info"}` JSON (test and calibration results, hardware) when it changes. Takes commands as JSON text. |
+| `/ws` | WebSocket. Pushes the live state as a binary frame when something happens and every 500 ms (200 ms during tests), plus `{"t":"info"}` JSON (test and calibration results, hardware) when it changes. Takes commands as JSON text. |
 | `POST /api/cmd` | `{"cmd": ...}` (see below). WebSocket messages take the same form, plus an optional `id`. |
 | `GET/POST /api/config` | Joint/motor configuration. A POST may be a partial update and is saved to NVS. |
 | `GET/POST /api/wifi` | WiFi, hostname and API key. A POST saves and reboots. |
 | `POST /api/reboot` | Reboots the controller. |
 
-If an API key is set, send it as the `X-API-Key` header, or as `"key"` in WebSocket messages.
+Without an API key everyone on the network can move the arm, so set one. The controller refuses commands that a page from another site sends. Send the key as the `X-API-Key` header, or as `"key"` in WebSocket messages.
 
-The binary live frame is `wire::Live` in `main/api.h`: 284 bytes, little-endian,
+The binary live frame is `wire::Live` in `main/api.h`: 288 bytes, little-endian,
 every array 4-byte aligned, so the page reads it in place with typed-array views
 (`decodeLive()` in `web/index.html`). It starts with the magic `0x5342` and a
 version byte; the page ignores frames with another version and asks for a
@@ -109,7 +111,7 @@ immediately and cancel any queued motion.
 
 Commands for `POST /api/cmd`:
 - `enable`, `disable`, `stop`, `reset`
-- `jog {joint, speed}`: `speed` is -1..1 of vmax; resend it within 300 ms to keep moving.
+- `jog {joint, speed}`: `speed` is -1..1 of vmax; resend it within 600 ms (`jog_timeout_ms`) to keep moving.
 - `move {pos:[deg|null ×6], speed 0..1}`
 - `home {joint}`: -1 = all.
 - `calibrate {joint}`, `apply_calibration {joint}`: -1 = all.
@@ -138,6 +140,6 @@ To try the UI on its own, open `web/index.html?demo`. It also opens directly fro
 
 ## Caveats
 
-- `hal_esp32.cpp`, `net.cpp`, `web.cpp` and `main.cpp` passed a cross syntax check against the ESP-IDF 5.3.2 headers. They have not yet been built with the real Xtensa toolchain or run on hardware, so expect the first `idf.py build` to need some small fixes.
+- CI builds the firmware with ESP-IDF 5.3.2. The complete board has not been run with the robot yet.
 - The defaults for counts per degree, gear ratios and the 3D geometry are estimates from the ER-4u manual. Run the calibration routine and adjust the geometry in Settings.
 - PID gains and minimum duty are starting points. The Scorbot motors need a fairly high minimum PWM.

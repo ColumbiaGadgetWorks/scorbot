@@ -19,7 +19,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LIVE_FMT = "<HBBBbBBBBBbf6f6f6f6f6i6i6iI64s32s"  # keep in step with wire::Live
+LIVE_FMT = "<HBBBbBBBBBbf6f6f6f6f6i6i6iI64s32sI"  # keep in step with wire::Live
 MODES = ["disabled", "idle", "moving", "jog", "homing", "calibrating", "test", "fault", "estop"]
 fails = 0
 
@@ -47,18 +47,18 @@ def decode_py(raw):
     magic, ver, mode, flags, busy, homed, cal, sw, sw_on, sw_off, rssi, vm = (next(it) for _ in range(12))
     arr = lambda: [next(it) for _ in range(6)]
     pos, tgt, duty, cur, counts, emin, emax = (arr() for _ in range(7))
-    uptime, fault, phase = next(it), next(it), next(it)
+    uptime, fault, phase, stops = next(it), next(it), next(it), next(it)
     cstr = lambda b: b.split(b"\0", 1)[0].decode()
     return dict(magic=magic, version=ver, mode=MODES[mode], enabled=bool(flags & 1), vm_ok=bool(flags & 2),
                 drv_fault=bool(flags & 4), busy=busy, homed=bits(homed, 6), calibrated=bits(cal, 6),
                 sw=bits(sw, 5), sw_on=bits(sw_on, 5), sw_off=bits(sw_off, 5), rssi=rssi,
                 vm=None if math.isnan(vm) else vm, pos=pos, tgt=tgt, duty=duty,
                 cur=[None if math.isnan(c) else c for c in cur], counts=counts, emin=emin, emax=emax,
-                uptime=uptime, fault=cstr(fault), phase=cstr(phase))
+                uptime=uptime, stops=stops, fault=cstr(fault), phase=cstr(phase))
 
 
 def compare(d, s, who):
-    for k in ("mode", "enabled", "vm_ok", "drv_fault", "busy", "homed", "calibrated", "sw", "sw_on", "sw_off",
+    for k in ("mode", "enabled", "stops", "vm_ok", "drv_fault", "busy", "homed", "calibrated", "sw", "sw_on", "sw_off",
               "counts", "emin", "emax", "fault", "phase"):
         check(d[k] == s[k], f"{who}: {k} {d[k]!r} != {s[k]!r}")
     check(close(d["vm"], s["vm"], 0.01), f"{who}: vm")
@@ -94,9 +94,9 @@ def main():
 
     size = struct.calcsize(LIVE_FMT)
     for raw, s in pairs:
-        check(len(raw) == size == 284, f"frame is {len(raw)} bytes, struct {size}")
+        check(len(raw) == size == 288, f"frame is {len(raw)} bytes, struct {size}")
         d = decode_py(raw)
-        check(d["magic"] == 0x5342 and d["version"] == 1, "magic/version")
+        check(d["magic"] == 0x5342 and d["version"] == 2, "magic/version")
         d["hw_rssi"], d["hw_uptime"] = d["rssi"], d["uptime"]
         compare(d, s, "python")
 

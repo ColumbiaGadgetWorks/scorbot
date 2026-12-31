@@ -21,6 +21,6 @@ robot's DB-50 cable plugs straight in. JLCPCB places the SMD parts (passives,
 LEDs, the TCA9555 I/O expander and two ADS1115 ADCs); the connectors, sockets
 and big capacitors are through-hole and hand-soldered.
 
-**Status:** the board has not been ordered or tested, and the firmware has not run on
-hardware. Read "Must check before ordering boards" in the
+**Status:** the boards have been ordered and received. The full board has not been tested with the
+robot yet, so treat the first power-up as a test. Read "Must check before ordering boards" in the
 [hardware README](hardware/scorbot-controller/README.md) before ordering.

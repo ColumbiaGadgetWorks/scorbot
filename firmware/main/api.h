@@ -18,14 +18,14 @@ struct HwInfo {
 };
 
 namespace wire {
-// Live state, pushed on /ws as one binary frame at 20 Hz (284 bytes, against
-// ~2.5 KB of JSON). Fixed little-endian layout: the ESP32 and every browser
+// Live state, pushed on /ws as one binary frame when something happens and every
+// 200-500 ms (288 bytes, against ~2.5 KB of JSON). Fixed little-endian layout: the ESP32 and every browser
 // platform are little-endian, and each array starts on a 4-byte boundary, so
 // the page reads it in place through typed-array views, with no parsing and no
 // copies. Changing the layout: bump kVersion and update decodeLive() in
 // web/index.html (and LIVE_FMT in test/check_wire.py).
 constexpr uint16_t kMagic = 0x5342;  // reads as 0x5342 only in little-endian
-constexpr uint8_t kVersion = 1;
+constexpr uint8_t kVersion = 2;
 
 struct Live {
   uint16_t magic;       // kMagic
@@ -50,12 +50,13 @@ struct Live {
   uint32_t uptime_s;
   char fault[64];       // NUL-terminated
   char phase[32];
+  uint32_t stops;       // counts stop, disable, fault, E-stop
 };
 static_assert(sizeof(float) == 4, "wire floats are IEEE-754 single");
 static_assert(offsetof(Live, vm) == 12 && offsetof(Live, pos) == 16 && offsetof(Live, tgt) == 40 &&
                   offsetof(Live, duty) == 64 && offsetof(Live, cur) == 88 && offsetof(Live, counts) == 112 &&
                   offsetof(Live, emin) == 136 && offsetof(Live, emax) == 160 && offsetof(Live, uptime_s) == 184 &&
-                  offsetof(Live, fault) == 188 && offsetof(Live, phase) == 252 && sizeof(Live) == 284,
+                  offsetof(Live, fault) == 188 && offsetof(Live, phase) == 252 && offsetof(Live, stops) == 284 && sizeof(Live) == 288,
               "wire::Live layout is shared with web/index.html: keep them in step");
 }  // namespace wire
 

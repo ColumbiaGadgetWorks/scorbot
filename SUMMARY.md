@@ -149,8 +149,8 @@ can crack if the board flexes.
 
   | Choice | Current sense | Driver limit | Software trip |
   |---|---|---|---|
-  | CGW carrier (default) | 1.08 V/A | about 3.06 A | 2.5 A |
-  | Pololu #4035 | 1.12 V/A | about 2.94 A | 2.5 A |
+  | CGW carrier (default) | 1.08 V/A | about 3.06 A | 2.9 A |
+  | Pololu #4035 | 1.12 V/A | about 2.94 A | 2.8 A |
   | Pololu #4036 | 2.49 V/A | about 1.33 A | 1.2 A |
 
   On the host: `-DSCORBOT_POLOLU_4035` or `-DSCORBOT_DRV8876`. The values are in `main/core/config.h`.

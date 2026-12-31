@@ -67,6 +67,7 @@ struct Status {
   char fault[64] = "";
   // progress of the current long-running job
   int busy_joint = -1;
+  uint32_t stops = 0;  // counts stop, disable, fault and E-stop, so a running program can tell it was stopped
   uint8_t limp = 0;  // bit j = joint j limp (motor off, moved by hand, target follows)
   char phase[32] = "";
 };
@@ -76,6 +77,8 @@ class Robot {
   Robot(Hal& hal, RobotConfig& cfg) : hal_(hal), cfg_(cfg) {}
 
   void update(float dt);  // call at 1 kHz
+  // The config was edited from outside: motors off if a change could move the arm.
+  void configEdited(const RobotConfig& before);
 
   // Commands; each returns false (with lastError()) if not allowed now.
   bool enable();
@@ -163,6 +166,9 @@ class Robot {
   float mvel_[kMotors] = {};      // filtered motor velocity counts/s
   float integ_[kMotors] = {};
   float zero_[kJoints] = {};      // joint counts at home_pos
+  // How far "Set home here" moved each joint's frame since it was last homed.
+  // The limits in the config belong to the homed frame; homing ends the shift.
+  float zero_shift_[kJoints] = {};
   uint32_t jog_deadline_[kJoints] = {};
   float fe_ms_[kMotors] = {};     // leaky stall timer: up while stuck/runaway, down otherwise
   float stall_ms_[kJoints] = {};

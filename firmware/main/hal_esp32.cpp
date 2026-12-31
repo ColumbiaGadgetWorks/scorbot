@@ -159,6 +159,7 @@ bool Esp32Hal::adsRead(int chip, float* volts) {
 void Esp32Hal::ioLoop() {
   int ch = 0;
   bool started = false;
+  int tca_fails = 0;
   int waits = 0;
   int led_t = 0;
   TickType_t last = xTaskGetTickCount();
@@ -168,7 +169,15 @@ void Esp32Hal::ioLoop() {
       const uint8_t want = ph_want_.load();
       if (want != ph_applied_.load() && tcaWrite(0x02, want)) ph_applied_ = want;
       uint8_t p1;
-      if (tcaRead(0x01, &p1)) port1_ = p1;
+      if (tcaRead(0x01, &p1)) {
+        port1_ = p1;
+        tca_fails = 0;
+      } else if (++tca_fails >= 10) {
+        // The expander stopped answering, and with it the E-stop sense and the
+        // motor directions. Report the safe state (no motor power), which
+        // switches the motors off, instead of the last reading for ever.
+        port1_ = 0xBF;
+      }
     }
     // Read only finished conversions. When WiFi (higher priority, same core)
     // delays this task, vTaskDelayUntil runs late cycles back to back; reading
